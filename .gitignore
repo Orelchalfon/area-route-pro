@@ -64,3 +64,4 @@ supabase/.env.local
 *.csv
 sql/**
 supabase
+handoff/

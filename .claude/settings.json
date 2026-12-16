@@ -1,0 +1,14 @@
+{
+  "enabledPlugins": {
+    "ponytail@ponytail": true,
+    "auto-handoff@claude-mods-kit": true
+  },
+  "extraKnownMarketplaces": {
+    "claude-mods-kit": {
+      "source": {
+        "source": "git",
+        "url": "https://github.com/promptadvisers/claude-mods-starter-kit.git"
+      }
+    }
+  }
+}
