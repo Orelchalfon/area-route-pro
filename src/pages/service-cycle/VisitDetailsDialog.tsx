@@ -4,6 +4,8 @@ import { OngoingService } from '@/hooks/useOngoingServices';
 import { cn } from '@/lib/utils';
 import { format } from 'date-fns';
 import { serviceDisplayDate, statusClass, statusText } from './status';
+import { StatusEditPopover } from './StatusEditPopover';
+import type { UpdateServiceFn } from './ServiceEditDialogs';
 
 const Row = ({ label, children }: { label: string; children: React.ReactNode }) => (
   <div className="flex gap-2 text-sm">
@@ -16,10 +18,24 @@ const Row = ({ label, children }: { label: string; children: React.ReactNode }) 
 export function VisitDetailsDialog({
   service,
   onClose,
+  onUpdateService,
 }: {
   service: OngoingService | null;
   onClose: () => void;
+  // When given, the status pill becomes a picker (the customer answered, the technician went back).
+  onUpdateService?: UpdateServiceFn;
 }) {
+  // The dialog holds a snapshot of the row, so close it once the new status is saved.
+  const saveAndClose: UpdateServiceFn = async (id, patch) => {
+    const ok = await onUpdateService!(id, patch);
+    if (ok) onClose();
+    return ok;
+  };
+  const pill = service && (
+    <span className={cn('text-xs rounded-full border px-2 py-0.5', statusClass(service))}>
+      {statusText(service)}
+    </span>
+  );
   const technician = technicians.find((t) => t.id === service?.technician_id)?.name;
   return (
     <Dialog open={!!service} onOpenChange={(open) => !open && onClose()}>
@@ -32,9 +48,13 @@ export function VisitDetailsDialog({
             </DialogHeader>
             <div className="space-y-2">
               <Row label="סטטוס">
-                <span className={cn('text-xs rounded-full border px-2 py-0.5', statusClass(service))}>
-                  {statusText(service)}
-                </span>
+                {onUpdateService ? (
+                  <StatusEditPopover service={service} onUpdateService={saveAndClose}>
+                    <button type="button" title="לחץ לעדכון סטטוס" aria-label="עדכן סטטוס" className="cursor-pointer hover:opacity-80">
+                      {pill}
+                    </button>
+                  </StatusEditPopover>
+                ) : pill}
               </Row>
               <Row label="תאריך">{format(new Date(serviceDisplayDate(service)), 'dd/MM/yyyy')}</Row>
               <Row label="טכנאי">{technician || 'לא שובץ'}</Row>

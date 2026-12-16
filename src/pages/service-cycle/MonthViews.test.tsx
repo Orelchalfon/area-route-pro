@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { OngoingService } from "@/hooks/useOngoingServices";
-import { MonthListView } from "./MonthViews";
+import { MonthCalendarView, MonthListView } from "./MonthViews";
 
 const service = (over: Partial<OngoingService>): OngoingService => ({
   id: "s", service_date: "2026-12-01", task_description: "משימה", location: "",
@@ -46,5 +46,33 @@ describe("MonthListView closed visits", () => {
     fireEvent.click(screen.getByLabelText(/עדכן סטטוס/));
     fireEvent.click(screen.getByText("בוצע"));
     expect(onUpdateService).toHaveBeenCalledWith("db-malf-1", { completion_status: "done" });
+  });
+});
+
+describe("MonthCalendarView visits", () => {
+  const closed = service({
+    id: "db-malf-1", task_description: "תקלה · רודי", closed: true, scheduled_date: "2026-12-10",
+    completion_status: "need_return", technician_id: "t2", completion_notes: "הלקוח לא היה בבית",
+  });
+  const open = service({ id: "o", task_description: "שירות פתוח", scheduled_date: "2026-12-10" });
+  const renderCal = (onUpdateService = vi.fn().mockResolvedValue(true)) => {
+    render(<MonthCalendarView services={[closed, open]} selectedMonth={12} selectedYear={2026} onUpdateService={onUpdateService} />);
+    return onUpdateService;
+  };
+
+  it("opens details and lets the manager fix the status of a closed visit", () => {
+    const onUpdateService = renderCal();
+    fireEvent.click(screen.getByLabelText("פרטי ביקור — תקלה · רודי"));
+    expect(screen.getByText("הלקוח לא היה בבית")).toBeInTheDocument();
+    expect(screen.getByText("נריה")).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("עדכן סטטוס"));
+    fireEvent.click(screen.getByText("בוצע"));
+    expect(onUpdateService).toHaveBeenCalledWith("db-malf-1", { completion_status: "done" });
+  });
+
+  it("keeps the full edit chip for an open service", () => {
+    renderCal();
+    expect(screen.getByLabelText("ערוך שירות — שירות פתוח")).toBeInTheDocument();
+    expect(screen.queryByLabelText("פרטי ביקור — שירות פתוח")).toBeNull();
   });
 });

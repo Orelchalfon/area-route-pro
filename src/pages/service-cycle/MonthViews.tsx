@@ -166,7 +166,7 @@ export function MonthListView({
         </div>
       ))}
 
-      <VisitDetailsDialog service={viewing} onClose={() => setViewing(null)} />
+      <VisitDetailsDialog service={viewing} onClose={() => setViewing(null)} onUpdateService={onUpdateService} />
 
       <ServiceEditDialogs
         editing={editing}
@@ -205,9 +205,11 @@ export function MonthListView({
 function CalendarServiceChip({
   service: s,
   onEdit,
+  onView,
 }: {
   service: OngoingService;
   onEdit?: (service: OngoingService) => void;
+  onView?: (service: OngoingService) => void;
 }) {
   const isDone = s.completion_status === 'done' || s.is_done;
   const title = `${s.task_description} — ${s.location}${s.phone ? ` — ${s.phone}` : ''} — ${statusText(s)}`;
@@ -225,6 +227,24 @@ function CalendarServiceChip({
       <span className="truncate">{s.task_description}</span>
     </>
   );
+
+  // Closed visits can't be edited in full, but the manager can read and correct their report.
+  if (s.closed && onView) {
+    return (
+      <button
+        type="button"
+        title={title}
+        aria-label={`פרטי ביקור — ${s.task_description}`}
+        onClick={() => onView(s)}
+        className={cn(
+          base,
+          'cursor-pointer text-right hover:brightness-95 motion-safe:active:scale-[0.98] transition-all',
+          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60',
+        )}>
+        {inner}
+      </button>
+    );
+  }
 
   if (!onEdit || s.closed) {
     return (
@@ -267,6 +287,7 @@ export function MonthCalendarView({
 }) {
   // Clicking a chip opens the same full edit modal the list view uses.
   const [editing, setEditing] = useState<OngoingService | null>(null);
+  const [viewing, setViewing] = useState<OngoingService | null>(null);
   // Days with more than 4 services collapse to keep the grid compact; the manager can
   // expand a day inline so every service stays reachable/editable.
   const [expandedDays, setExpandedDays] = useState<Set<string>>(new Set());
@@ -333,6 +354,7 @@ export function MonthCalendarView({
                       key={s.id}
                       service={s}
                       onEdit={onUpdateService ? setEditing : undefined}
+                      onView={setViewing}
                     />
                   ))}
                   {dayServices.length > 4 && (
@@ -350,6 +372,8 @@ export function MonthCalendarView({
           );
         })}
       </div>
+
+      <VisitDetailsDialog service={viewing} onClose={() => setViewing(null)} onUpdateService={onUpdateService} />
 
       <ServiceEditDialogs
         editing={editing}

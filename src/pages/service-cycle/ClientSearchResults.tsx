@@ -23,6 +23,7 @@ import {
   type UpdateServiceFn,
 } from './ServiceEditDialogs';
 import { serviceDisplayDate, statusClass, statusText } from './status';
+import { VisitDetailsDialog } from './VisitDetailsDialog';
 
 export type JobResult = { job: Job; customer: Customer | undefined };
 export type SearchResults = {
@@ -59,6 +60,7 @@ export function ClientSearchResults({
   const installations = results.jobs.filter(r => r.job.type === 'installation');
   const [editing, setEditing] = useState<OngoingService | null>(null);
   const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
+  const [viewing, setViewing] = useState<OngoingService | null>(null);
   const [historyCustomer, setHistoryCustomer] = useState<Customer | null>(null);
 
   // The search is per-RECORD and sectioned by type, so there is no customer row to hang
@@ -165,6 +167,14 @@ export function ClientSearchResults({
                   className="flex-1 min-w-0 flex items-center gap-3 px-4 py-2.5 text-start cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 focus-visible:ring-inset">
                   {rowInner}
                 </button>
+              ) : s.closed ? (
+                <button
+                  type="button"
+                  onClick={() => setViewing(s)}
+                  aria-label={`פרטי ביקור — ${s.task_description}`}
+                  className="flex-1 min-w-0 flex items-center gap-3 px-4 py-2.5 text-start cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 focus-visible:ring-inset">
+                  {rowInner}
+                </button>
               ) : (
                 <div className="flex-1 min-w-0 flex items-center gap-3 px-4 py-2.5">{rowInner}</div>
               )}
@@ -212,6 +222,8 @@ export function ClientSearchResults({
           />
         ))}
       </ResultSection>
+
+      <VisitDetailsDialog service={viewing} onClose={() => setViewing(null)} onUpdateService={onUpdateService} />
 
       <ServiceEditDialogs
         editing={editing}
