@@ -3,13 +3,16 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useJobsContext } from "@/contexts/JobsContext";
-import type { OngoingService } from "@/hooks/useOngoingServices";
+import { withClosedServices, type OngoingService } from "@/hooks/useOngoingServices";
+import { saveVisitStatus, useFilterServiceHistory, useReportedJobHistory } from "@/hooks/useFilterServiceHistory";
 import { FollowUpOption } from "@/lib/followUpOptions";
 import {
   ID_PREFIX,
   isOngoingJob,
   makeDbCustomerId,
   makeOngoingCustomerId,
+  makeInstallationCustomerId,
+  makeMalfunctionCustomerId,
   makeOngoingJobId,
   parseDbCustomerId,
 } from "@/lib/idConventions";
@@ -34,7 +37,7 @@ import { toast } from "sonner";
 import { ClientSearchResults } from "./service-cycle/ClientSearchResults";
 import { MonthCalendarView, MonthListView } from "./service-cycle/MonthViews";
 import { OpenServiceCallDialog } from "./service-cycle/OpenServiceCallDialog";
-import { isServiceDone } from "./service-cycle/status";
+import { isServiceDone, serviceDisplayDate } from "./service-cycle/status";
 
 const MONTH_NAMES = [
   "ינואר",
@@ -60,7 +63,8 @@ export default function ServiceCyclePage() {
   // the monthly board when that board's own debounced refetch fired, so the two screens
   // visibly disagreed for a moment. One source, no lag.
   const {
-    ongoingServices: services,
+    ongoingServices,
+    closedOngoingServices,
     ongoingServicesLoaded,
     refreshOngoingServices: refresh,
     updateOngoingService,
@@ -74,6 +78,12 @@ export default function ServiceCyclePage() {
     addLog,
   } = useJobsContext();
   const loading = !ongoingServicesLoaded;
+  const { services: filterServices, refresh: refreshFilterServices } = useFilterServiceHistory(customersList);
+  const { services: reportedJobs, refresh: refreshReportedJobs } = useReportedJobHistory();
+  const services = useMemo(
+    () => withClosedServices(ongoingServices, [...closedOngoingServices, ...filterServices, ...reportedJobs]),
+    [ongoingServices, closedOngoingServices, filterServices, reportedJobs],
+  );
 
   // Which customer card a service row's log belongs to. App-created rows carry a
   // customers uuid; calendar-derived rows carry none, so their history lands on the
@@ -85,6 +95,13 @@ export default function ServiceCyclePage() {
     return raw.startsWith(ID_PREFIX.dbCustomer) ? raw : makeDbCustomerId(raw);
   }, []);
 
+  // Which customer card the log of a malfunction/installation/filter row belongs to.
+  const foreignCustomerKey = useCallback((svc: OngoingService) => {
+    if (svc.id.startsWith('db-malf-')) return makeMalfunctionCustomerId(svc.id.slice(8));
+    if (svc.id.startsWith('db-inst-')) return makeInstallationCustomerId(svc.id.slice(8));
+    return svc.customer_id ?? svc.id;
+  }, []);
+
   // Every service-cycle mutation goes through these two wrappers, so the page has one
   // place that records what happened. Logging is deliberately AFTER the awaited write:
   // a rejected UPDATE must not leave a log entry claiming it succeeded.
@@ -92,13 +109,27 @@ export default function ServiceCyclePage() {
     async (id: string, patch: ServicePatch) => {
       const svc = services.find((s) => s.id === id);
       const entry = describeServicePatch(svc, patch);
-      const ok = await updateOngoingService(id, patch);
+      // Malfunction / installation / filter rows live in their own tables: only their report
+      // can be changed from here (the customer answered, the technician went back).
+      const foreign = /^(db-malf-|db-inst-|filter-)/.test(id);
+      const ok = foreign
+        ? await saveVisitStatus(id, patch.completion_status ?? null)
+        : await updateOngoingService(id, patch);
+      if (ok && (foreign || svc?.closed)) {
+        // Closed rows are not part of the live store, so re-read them.
+        await Promise.all([refresh(), refreshFilterServices(), refreshReportedJobs()]);
+      }
       if (ok && svc && entry) {
-        addLog(serviceCustomerKey(svc), entry.action, entry.details, makeOngoingJobId(svc.id));
+        addLog(
+          foreign ? foreignCustomerKey(svc) : serviceCustomerKey(svc),
+          entry.action,
+          entry.details,
+          foreign ? svc.id : makeOngoingJobId(svc.id),
+        );
       }
       return ok;
     },
-    [addLog, serviceCustomerKey, services, updateOngoingService],
+    [addLog, foreignCustomerKey, refresh, refreshFilterServices, refreshReportedJobs, serviceCustomerKey, services, updateOngoingService],
   );
 
   const handleArchiveService = useCallback(
@@ -172,7 +203,7 @@ export default function ServiceCyclePage() {
 
     const ongoing = services
       .filter((s) => matches(s.task_description, s.location))
-      .sort((a, b) => b.service_date.localeCompare(a.service_date));
+      .sort((a, b) => serviceDisplayDate(b).localeCompare(serviceDisplayDate(a)));
 
     const jobMatches = jobs
       .filter((j) => j.type === "malfunction" || j.type === "installation")
@@ -213,7 +244,7 @@ export default function ServiceCyclePage() {
     const grouped: Record<number, OngoingService[]> = {};
     for (let m = 1; m <= 12; m++) grouped[m] = [];
     services.forEach((s) => {
-      const d = new Date(s.service_date);
+      const d = new Date(serviceDisplayDate(s));
       if (d.getFullYear() === selectedYear) {
         grouped[d.getMonth() + 1].push(s);
       }
@@ -569,7 +600,7 @@ export default function ServiceCyclePage() {
             <AnimatedCount
               value={
                 services.filter(
-                  (s) => new Date(s.service_date).getFullYear() === selectedYear,
+                  (s) => new Date(serviceDisplayDate(s)).getFullYear() === selectedYear,
                 ).length
               }
             />{" "}

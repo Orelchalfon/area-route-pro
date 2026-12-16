@@ -163,9 +163,17 @@ export function buildCustomerVisits(
     ),
   );
 
-  // Reached only via customer_id / the row's own id, so no phone re-filter: a calendar
+  // Most reported service rows (calendar-derived) carry no customer_id, so they are also
+  // probed by phone / exact name. Those hits must pass the same match rule as malfunctions;
+  // a row with no phone, name or customer_id can only have come in through the id probe.
+  const keepOngoing = (r: JobRowShape) =>
+    (uuid && r.customer_id === uuid) ||
+    (!r.customer_id && !r.phone && !r.customer_name) ||
+    jobRowMatchesCustomer(r, customer);
+
+  // Reached via customer_id / the row's own id, so no strict phone re-filter: a calendar
   // row's phone column is usually empty and would drop a genuine match.
-  rows.ongoing.forEach((r) =>
+  rows.ongoing.filter(keepOngoing).forEach((r) =>
     out.push(
       toVisit(
         r,
@@ -245,6 +253,8 @@ export function useCustomerVisits(customer: Customer | null) {
       // NOTE: ongoing_services.customer_id is TEXT holding a raw uuid string, not a uuid
       // column (see the RLS note in src/lib/dbJobSync.ts) — the equality still works.
       if (uuid) out.push(base().eq('customer_id', uuid));
+      if (variants.length) out.push(base().in('phone', variants));
+      if (customerName.trim()) out.push(base().eq('customer_name', customerName.trim()));
       if (isOngoingCustomer(customerId)) {
         out.push(base().eq('id', customerId.slice(ID_PREFIX.ongoingCustomer.length)));
       }

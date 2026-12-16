@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isServiceDone, statusClass, statusText } from "./status";
+import { isServiceDone, serviceDisplayDate, statusClass, statusText } from "./status";
 
 describe("service-cycle status", () => {
   it("prefers technician completion_status over calendar is_done", () => {
@@ -51,5 +51,16 @@ describe("service-cycle status", () => {
       false,
     );
     expect(isServiceDone({ completion_status: null, is_done: null })).toBe(false);
+  });
+});
+
+describe("serviceDisplayDate", () => {
+  it("shows a visited row under the visit day, not the service-cycle date", () => {
+    // Visited 01/12 but due in July: it must be found in December.
+    expect(serviceDisplayDate({ service_date: "2026-07-26", scheduled_date: "2026-12-01" })).toBe("2026-12-01");
+  });
+
+  it.each([null, undefined, ""])("falls back to the service date when the visit date is %p", (scheduled_date) => {
+    expect(serviceDisplayDate({ service_date: "2026-12-02T00:00:00", scheduled_date })).toBe("2026-12-02");
   });
 });

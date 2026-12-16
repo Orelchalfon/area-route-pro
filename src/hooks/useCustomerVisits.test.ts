@@ -112,6 +112,33 @@ describe('buildCustomerVisits', () => {
     expect(out[0].description).toBe('ביקור שירות');
   });
 
+  it('finds a service visit with no customer_id by its phone or exact name', () => {
+    const out = buildCustomerVisits(
+      rows({
+        ongoing: [
+          { id: 'o1', task_description: 'שירות', service_date: '2026-03-02', phone: '0544653216' },
+          { id: 'o2', task_description: 'שירות', service_date: '2026-03-03', customer_name: CUSTOMER.name },
+        ],
+      }),
+      CUSTOMER,
+      null,
+    );
+    expect(out.map((v) => v.jobKey).sort()).toEqual(['db-ongoing-o1', 'db-ongoing-o2']);
+  });
+
+  it('drops a service row that belongs to someone else with the same name', () => {
+    const out = buildCustomerVisits(
+      rows({
+        ongoing: [
+          { id: 'o1', task_description: 'שירות', service_date: '2026-03-02', phone: '052-000-0000', customer_name: CUSTOMER.name },
+        ],
+      }),
+      CUSTOMER,
+      null,
+    );
+    expect(out).toEqual([]);
+  });
+
   it('uses job_key as the board id for filter services', () => {
     const out = buildCustomerVisits(
       rows({

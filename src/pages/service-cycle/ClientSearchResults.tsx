@@ -22,7 +22,7 @@ import {
   type UpdateCustomerFn,
   type UpdateServiceFn,
 } from './ServiceEditDialogs';
-import { statusClass, statusText } from './status';
+import { serviceDisplayDate, statusClass, statusText } from './status';
 
 export type JobResult = { job: Job; customer: Customer | undefined };
 export type SearchResults = {
@@ -135,7 +135,7 @@ export function ClientSearchResults({
           const rowInner = (
             <>
               <span className="text-xs text-muted-foreground w-24 flex-shrink-0">
-                {format(new Date(s.service_date), 'dd/MM/yyyy')}
+                {format(new Date(serviceDisplayDate(s)), 'dd/MM/yyyy')}
               </span>
               <span className="text-sm font-medium text-foreground flex-1 text-start">{s.task_description}</span>
               {s.phone && (
@@ -148,7 +148,7 @@ export function ClientSearchResults({
                 {(s.completion_status === 'done' || s.is_done) && <CheckCircle className="w-3 h-3" />}
                 {statusText(s)}
               </span>
-              {onUpdateService && (
+              {onUpdateService && !s.closed && (
                 <Pencil className="w-3.5 h-3.5 text-muted-foreground flex-shrink-0" aria-hidden />
               )}
             </>
@@ -157,7 +157,7 @@ export function ClientSearchResults({
           // sibling — nesting it inside would be invalid HTML and swallow its click.
           return (
             <div key={s.id} className="flex items-center hover:bg-muted/20 transition-colors">
-              {onUpdateService ? (
+              {onUpdateService && !s.closed ? (
                 <button
                   type="button"
                   onClick={() => setEditing(s)}
@@ -168,7 +168,7 @@ export function ClientSearchResults({
               ) : (
                 <div className="flex-1 min-w-0 flex items-center gap-3 px-4 py-2.5">{rowInner}</div>
               )}
-              {onArchiveService && (
+              {onArchiveService && !s.closed && (
                 <button
                   type="button"
                   onClick={() => setPendingDelete({ kind: 'service', service: s })}

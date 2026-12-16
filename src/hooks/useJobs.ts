@@ -53,6 +53,7 @@ import {
 import { buildCalendarServiceData } from "@/lib/ongoingServiceCalendar";
 import {
   COMPLETION_STATUS_LABELS,
+  COMPLETION_STATUS_CONFIG,
   CompletionStatus,
   Customer,
   Job,
@@ -124,6 +125,7 @@ export function useJobs() {
     jobs: ongoingJobs,
     customers: ongoingCustomers,
     services: ongoingServices,
+    closedServices: closedOngoingServices,
     loaded: ongoingLoaded,
     refresh: refreshOngoingServices,
     // Re-exported below so ServiceCyclePage can edit services through THIS instance
@@ -597,6 +599,16 @@ export function useJobs() {
       const updated = prev.map((j) => {
         const assignment = assignmentMap.get(j.id);
         if (assignment) {
+          // Re-approving a day must not wipe a stop the technician already reported:
+          // same slot + already completed = nothing to schedule. A moved slot re-opens it.
+          if (
+            j.status === "completed" &&
+            j.technicianId === assignment.technicianId &&
+            j.scheduledDate === assignment.scheduledDate &&
+            j.scheduledTime === assignment.scheduledTime
+          ) {
+            return j;
+          }
           addLog(
             j.customerId,
             "שיבוץ",
@@ -830,6 +842,12 @@ export function useJobs() {
     setJobs((prev) => {
       const job = prev.find((j) => j.id === jobId);
       if (!job) return prev;
+      // A call closed with no technician report leaves no proof of the visit (it archived
+      // 4 paper-ticked stops with no status). Refuse, so the gap is visible instead.
+      if (!job.completionStatus) {
+        toast.error("לא ניתן לסגור קריאה בלי דיווח טכנאי (בוצע / לא בוצע / צריך לחזור)");
+        return prev;
+      }
 
       addLog(
         job.customerId,
@@ -935,9 +953,14 @@ export function useJobs() {
       } else {
         persistDbJobSafely(jobId, { status: "archived" });
       }
-      setJobs((prev) => prev.filter((j) => j.id !== jobId));
+      setJobs((prev) => {
+        const job = prev.find((j) => j.id === jobId);
+        // Leave a trace of who/what archived the job: it used to vanish with no log.
+        if (job) addLog(job.customerId, "ארכוב קריאה", `קריאה ${JOB_TYPE_CONFIG[job.type].label} הועברה לארכיון`, jobId);
+        return prev.filter((j) => j.id !== jobId);
+      });
     },
-    [archiveFilterServiceRow, persistDbJobSafely],
+    [archiveFilterServiceRow, persistDbJobSafely, addLog],
   );
 
   const completeFilterJob = (jobId: string) => {
@@ -1023,6 +1046,15 @@ export function useJobs() {
     // the point where the old visit's record is released (one row, one visit).
     const job = jobs.find((j) => j.id === jobId);
     const clearsPreviousVisit = !!job && isReturnedForReschedule(job);
+    // The row is about to lose the old report, so keep the visit as proof in the log.
+    if (job && clearsPreviousVisit && job.completionStatus) {
+      addLog(
+        job.customerId,
+        "ביקור קודם",
+        `ביקור ב-${job.scheduledDate ?? ""}: ${COMPLETION_STATUS_CONFIG[job.completionStatus].label}${job.completionNotes ? ` — ${job.completionNotes}` : ""}`,
+        jobId,
+      );
+    }
     // Scheduling is where an ongoing row first needs a name on the board, so it is where
     // we give it one. Undefined for every other job type and for rows already named.
     const resolvedName = job ? resolveOngoingIdentity(job) : undefined;
@@ -1481,6 +1513,7 @@ export function useJobs() {
     activeCustomers,
     closedJobs,
     ongoingServices,
+    closedOngoingServices,
     activityLogs,
     dataLoaded,
     boardReady,

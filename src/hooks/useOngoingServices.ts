@@ -25,6 +25,11 @@ export interface OngoingService {
   scheduled_date: string | null;
   // Customer phone — mostly empty on calendar rows; backfilled/edited on the service page.
   phone: string | null;
+  // A done visit whose call was closed (row archived). History only: shown read-only.
+  closed?: boolean;
+  // Who went and what they wrote: shown in the visit-details dialog.
+  technician_id?: string | null;
+  completion_notes?: string | null;
 }
 
 // Full row shape including the scheduling/customer columns added in
@@ -96,6 +101,31 @@ export function ongoingCustomerName(row: {
   return row.customer_name || row.task_description || 'ללא שם';
 }
 
+function toService(r: OngoingServiceRow): OngoingService {
+  return {
+    id: r.id,
+    service_date: r.service_date,
+    task_description: r.task_description,
+    location: r.location || '',
+    is_done: r.is_done,
+    status_label: r.status_label,
+    completion_status: mapCompletionStatus(r.completion_status) ?? null,
+    customer_id: r.customer_id,
+    customer_name: r.customer_name,
+    scheduled_date: r.scheduled_date,
+    phone: r.phone,
+    technician_id: r.technician_id,
+    completion_notes: r.completion_notes,
+  };
+}
+
+// Open rows plus closed history, for the service page only. Open wins on an id clash,
+// which happens briefly while the two fetches catch up with a just-closed call.
+export function withClosedServices(open: OngoingService[], closed: OngoingService[]) {
+  const openIds = new Set(open.map(s => s.id));
+  return [...open, ...closed.filter(s => !openIds.has(s.id))];
+}
+
 // Only rows created through the app's "פניה חדשה" flow (they carry a customer_id)
 // become schedulable jobs. Calendar/follow-up rows stay out of the board.
 function ongoingToJobAndCustomer(row: OngoingServiceRow): { job: Job; customer: Customer } {
@@ -139,6 +169,8 @@ function ongoingToJobAndCustomer(row: OngoingServiceRow): { job: Job; customer: 
 
 export function useOngoingServices() {
   const [services, setServices] = useState<OngoingService[]>([]);
+  // Kept apart from `services`, which also feeds the board, the picker and `jobs`.
+  const [closedServices, setClosedServices] = useState<OngoingService[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [loading, setLoading] = useState(true);
@@ -152,9 +184,51 @@ export function useOngoingServices() {
   // see the comment in fetchAll.
   const hasLoadedOnceRef = useRef(false);
 
+  // Closing a call and deleting a row both archive it. Every reported visit (done, not done, needs return) comes back as proof of the visit, minus
+  // the ones the activity log records as deleted.
+  // shortcut: deletions from before logging began (24/08/2026) can't be told apart from
+  // closures; a separate 'closed' marker on the row would replace the log lookup.
+  const deletedIdsRef = useRef(new Set<string>());
+  const fetchClosed = useCallback(async (generation: number) => {
+    const PAGE_SIZE = 1000;
+    const rows: OngoingServiceRow[] = [];
+    for (let i = 0; ; i++) {
+      const { data, error } = await supabase
+        .from('ongoing_services')
+        .select(ONGOING_SERVICE_COLUMNS)
+        .eq('status', 'archived')
+        .in('completion_status', ['done', 'not_done', 'need_return'])
+        .order('id')
+        .range(i * PAGE_SIZE, i * PAGE_SIZE + PAGE_SIZE - 1);
+      if (error) {
+        console.error('Error fetching closed ongoing services:', error);
+        return;
+      }
+      const page = (data as unknown as OngoingServiceRow[] | null) ?? [];
+      rows.push(...page);
+      if (page.length < PAGE_SIZE) break;
+    }
+    const { data: deletions, error: logError } = await supabase
+      .from('activity_logs')
+      .select('job_key')
+      .eq('action', 'מחיקת שירות');
+    if (logError) {
+      console.error('Error fetching deleted ongoing services:', logError);
+      return;
+    }
+    const deleted = new Set((deletions ?? []).map(d => d.job_key));
+    if (generation !== fetchGenerationRef.current) return;
+    setClosedServices(
+      rows
+        .filter(r => !deleted.has(makeOngoingJobId(r.id)) && !deletedIdsRef.current.has(r.id))
+        .map(r => ({ ...toService(r), closed: true })),
+    );
+  }, []);
+
   const fetchAll = useCallback(async () => {
     const PAGE_SIZE = 1000;
     const generation = ++fetchGenerationRef.current;
+    void fetchClosed(generation);
 
     const page = (i: number) =>
       supabase
@@ -172,21 +246,7 @@ export function useOngoingServices() {
     const applyRows = (rows: OngoingServiceRow[]) => {
       if (generation !== fetchGenerationRef.current) return;
 
-      setServices(
-        rows.map(r => ({
-          id: r.id,
-          service_date: r.service_date,
-          task_description: r.task_description,
-          location: r.location || '',
-          is_done: r.is_done,
-          status_label: r.status_label,
-          completion_status: mapCompletionStatus(r.completion_status) ?? null,
-          customer_id: r.customer_id,
-          customer_name: r.customer_name,
-          scheduled_date: r.scheduled_date,
-          phone: r.phone,
-        })),
-      );
+      setServices(rows.map(toService));
 
       // Rows become schedulable board jobs when they either originate from the app
       // (customer_id) OR have been scheduled onto a day (scheduled_date/technician_id).
@@ -262,7 +322,7 @@ export function useOngoingServices() {
     // failing page contributed no rows).
     if (!progressive) applyRows(allRows);
     hasLoadedOnceRef.current = true;
-  }, []);
+  }, [fetchClosed]);
 
   useEffect(() => {
     void fetchAll();
@@ -326,6 +386,8 @@ export function useOngoingServices() {
   // Delete a service line: mark it 'archived' (kept in the DB, hidden on next load) and
   // drop it from local state immediately.
   const archiveOngoingService = useCallback(async (id: string) => {
+    // The log entry lands after this write, so remember the id for refetches in between.
+    deletedIdsRef.current.add(id);
     setServices(prev => prev.filter(s => s.id !== id));
     const { error } = await supabase
       .from('ongoing_services')
@@ -333,11 +395,12 @@ export function useOngoingServices() {
       .eq('id', id);
     if (error) {
       console.error(`Failed to archive ongoing service ${id}:`, error);
+      deletedIdsRef.current.delete(id);
       void fetchAll();
       return false;
     }
     return true;
   }, [fetchAll]);
 
-  return { services, jobs, customers, loading, loaded, refresh: fetchAll, updateOngoingService, archiveOngoingService };
+  return { services, closedServices, jobs, customers, loading, loaded, refresh: fetchAll, updateOngoingService, archiveOngoingService };
 }

@@ -44,3 +44,10 @@ export const statusText = (s: StatusSource) => {
 // True when the row counts as completed for summaries (technician-done or calendar-done).
 export const isServiceDone = (s: StatusSource) =>
   s.completion_status === "done" || s.is_done === true;
+
+// The day a row is shown under: the visit day once it has one (the board and the
+// technician work by it), otherwise the service-cycle date.
+export const serviceDisplayDate = (s: {
+  scheduled_date?: string | null;
+  service_date: string;
+}) => (s.scheduled_date || s.service_date).slice(0, 10);

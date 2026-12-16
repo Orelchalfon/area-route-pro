@@ -28,8 +28,9 @@ import {
   type ArchiveServiceFn,
   type UpdateServiceFn,
 } from './ServiceEditDialogs';
-import { statusClass, statusText } from './status';
+import { serviceDisplayDate, statusClass, statusText } from './status';
 import { StatusEditPopover } from './StatusEditPopover';
+import { VisitDetailsDialog } from './VisitDetailsDialog';
 
 const DAY_HEADERS = ['א׳', 'ב׳', 'ג׳', 'ד׳', 'ה׳', 'ו׳', 'ש׳'];
 
@@ -50,9 +51,10 @@ export function MonthListView({
 }: MonthListViewProps) {
   const [editing, setEditing] = useState<OngoingService | null>(null);
   const [pendingDelete, setPendingDelete] = useState<OngoingService | null>(null);
+  const [viewing, setViewing] = useState<OngoingService | null>(null);
   const canManage = !!(onUpdateService || onArchiveService);
 
-  const sorted = [...services].sort((a, b) => a.service_date.localeCompare(b.service_date));
+  const sorted = [...services].sort((a, b) => serviceDisplayDate(a).localeCompare(serviceDisplayDate(b)));
   if (sorted.length === 0) {
     return <p className="text-muted-foreground text-center py-8">אין משימות בחודש זה.</p>;
   }
@@ -60,7 +62,7 @@ export function MonthListView({
   // Group by date
   const byDate: Record<string, OngoingService[]> = {};
   sorted.forEach(s => {
-    const key = s.service_date;
+    const key = serviceDisplayDate(s);
     if (!byDate[key]) byDate[key] = [];
     byDate[key].push(s);
   });
@@ -92,7 +94,13 @@ export function MonthListView({
             {items.map(s => (
               <div key={s.id} className="flex items-center gap-3 px-4 py-2.5 hover:bg-muted/20 transition-colors">
                 <Filter className="w-4 h-4 text-primary flex-shrink-0" />
-                <span className="text-sm font-medium text-foreground flex-1">{s.task_description}</span>
+                <button
+                  type="button"
+                  onClick={() => setViewing(s)}
+                  title="פרטי הביקור והערות הטכנאי"
+                  className="text-sm font-medium text-foreground flex-1 text-start hover:underline cursor-pointer">
+                  {s.task_description}
+                </button>
                 {(() => {
                   const phone = s.customer_id
                     ? customersById?.get(s.customer_id)?.phone || s.phone
@@ -132,7 +140,7 @@ export function MonthListView({
                     {statusText(s)}
                   </span>
                 )}
-                {canManage && (
+                {canManage && !s.closed && (
                   <div className="flex items-center gap-1 flex-shrink-0">
                     {onUpdateService && (
                       <button
@@ -157,6 +165,8 @@ export function MonthListView({
           </div>
         </div>
       ))}
+
+      <VisitDetailsDialog service={viewing} onClose={() => setViewing(null)} />
 
       <ServiceEditDialogs
         editing={editing}
@@ -216,7 +226,7 @@ function CalendarServiceChip({
     </>
   );
 
-  if (!onEdit) {
+  if (!onEdit || s.closed) {
     return (
       <div className={base} title={title}>
         {inner}
@@ -277,8 +287,8 @@ export function MonthCalendarView({
 
   const servicesByDate: Record<string, OngoingService[]> = {};
   services.forEach(s => {
-    if (!servicesByDate[s.service_date]) servicesByDate[s.service_date] = [];
-    servicesByDate[s.service_date].push(s);
+    const key = serviceDisplayDate(s);
+    (servicesByDate[key] ??= []).push(s);
   });
 
   return (
