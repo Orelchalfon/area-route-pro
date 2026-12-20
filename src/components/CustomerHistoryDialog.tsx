@@ -111,10 +111,15 @@ function LogRow({ log }: { log: ActivityLog }) {
 }
 
 export function CustomerHistoryDialog({ customer, open, onOpenChange }: CustomerHistoryDialogProps) {
-  const { fetchCustomerLogs } = useJobsContext();
+  const { fetchCustomerLogs, customersList } = useJobsContext();
 
   // Pass null while closed so a closed dialog costs nothing.
-  const { visits, loading: visitsLoading, error } = useCustomerVisits(open ? customer : null);
+  const {
+    visits,
+    possibleVisits,
+    loading: visitsLoading,
+    error,
+  } = useCustomerVisits(open ? customer : null, customersList);
 
   const [logs, setLogs] = useState<ActivityLog[]>([]);
   const [logsLoading, setLogsLoading] = useState(false);
@@ -177,7 +182,7 @@ export function CustomerHistoryDialog({ customer, open, onOpenChange }: Customer
             <p className="text-sm text-destructive text-center py-8">
               שגיאה בטעינת ההיסטוריה: {error}
             </p>
-          ) : items.length === 0 ? (
+          ) : items.length === 0 && possibleVisits.length === 0 ? (
             <p className="text-sm text-muted-foreground text-center py-8">אין פעולות מתועדות עדיין</p>
           ) : (
             <div className="space-y-3 pe-2">
@@ -187,6 +192,16 @@ export function CustomerHistoryDialog({ customer, open, onOpenChange }: Customer
                 ) : (
                   <LogRow key={`l-${item.log.id}`} log={item.log} />
                 ),
+              )}
+              {possibleVisits.length > 0 && (
+                <div className="space-y-3 pt-3 border-t border-border">
+                  <p className="text-xs font-semibold text-muted-foreground">
+                    ייתכן ששייך ללקוח ({possibleVisits.length}) — רק השם או רק הטלפון תואמים
+                  </p>
+                  {possibleVisits.map((visit) => (
+                    <VisitRow key={`p-${visit.jobKey}`} visit={visit} />
+                  ))}
+                </div>
               )}
             </div>
           )}

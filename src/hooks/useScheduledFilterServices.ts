@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { Job, JOB_TYPE_CONFIG } from '@/types';
 import { mapCompletionStatus, mapStatus } from '@/lib/jobMappers';
@@ -58,19 +58,25 @@ function rowToJob(row: ScheduledFilterServiceRow): Job {
     completionStatus: mapCompletionStatus(row.completion_status),
     completionNotes: row.completion_notes || undefined,
     createdAt: (row.scheduled_date || row.created_at).slice(0, 10),
+    hasRow: true,
   };
 }
 
 export function useScheduledFilterServices() {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [loaded, setLoaded] = useState(false);
+  // Only the newest refetch may publish: an older, slower response would put back a job
+  // a newer one already dropped.
+  const generationRef = useRef(0);
 
   const refresh = useCallback(async () => {
+    const generation = ++generationRef.current;
     const { data, error } = await supabase
       .from('scheduled_filter_services')
       .select(SCHEDULED_FILTER_SERVICE_COLUMNS)
       .or('status.is.null,status.neq.archived')
       .order('scheduled_date', { ascending: true });
+    if (generation !== generationRef.current) return;
 
     if (error) {
       console.error('Error fetching scheduled filter services:', error);

@@ -50,6 +50,7 @@ export function RoutePlannerView({
     customerId: string,
     jobData: Partial<Pick<Job, 'location' | 'city' | 'notes' | 'estimatedDuration'>>,
     customerData: Partial<Customer>,
+    token: string | null,
   ) => void;
   onRetryKey: () => void;
 }) {

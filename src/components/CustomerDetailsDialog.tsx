@@ -1,3 +1,4 @@
+import { useJobsContext } from '@/contexts/JobsContext';
 import { useCustomerVisits } from '@/hooks/useCustomerVisits';
 import { COMPLETION_STATUS_CONFIG, Customer, JOB_TYPE_CONFIG, SERVICE_TRACK_CONFIG } from '@/types';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -32,7 +33,8 @@ function Field({ label, children }: { label: string; children?: React.ReactNode 
 const RECENT_VISIT_COUNT = 4;
 
 function RecentVisits({ customer, open }: { customer: Customer | null; open: boolean }) {
-  const { visits, loading } = useCustomerVisits(open ? customer : null);
+  const { customersList } = useJobsContext();
+  const { visits, loading } = useCustomerVisits(open ? customer : null, customersList);
   const recent = visits.slice(0, RECENT_VISIT_COUNT);
 
   return (

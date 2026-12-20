@@ -131,7 +131,7 @@ export function UnifiedJobPickerDialog({
   }, [dayAreas, unassignedOngoingJobs]);
 
   // Work already on the board, shown read-only so a manager planning one technician's
-  // day is told "this call is already שילה's" instead of simply not finding it.
+  // day is told "this call is already דוד's" instead of simply not finding it.
   // Deduped against every selectable list so an id never renders twice, and area-filtered
   // ONLY while the search box is empty — once the manager searches, an assigned job must
   // be findable even when it sits outside this day's areas, which is the whole point.
@@ -385,7 +385,10 @@ export function UnifiedJobPickerDialog({
         }}
         customerName={pendingCustomerUpdate?.customerName || ""}
         isNewCard={pendingCustomerUpdate?.isNewCard}
-        onConfirm={() => void confirmCustomerUpdate()}
+        question={pendingCustomerUpdate?.question}
+        candidates={pendingCustomerUpdate?.candidates}
+        notSavedYet={pendingCustomerUpdate?.notSavedYet}
+        onConfirm={(choice) => void confirmCustomerUpdate(choice)}
       />
     </Dialog>
   );

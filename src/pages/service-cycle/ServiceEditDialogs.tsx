@@ -1,3 +1,4 @@
+import { changedFields } from '@/lib/changedFields';
 import { AddressAutocomplete } from '@/components/AddressAutocomplete';
 import { CustomerEditDialog } from '@/components/CustomerEditDialog';
 import { Button } from '@/components/ui/button';
@@ -59,7 +60,17 @@ export function ServiceEditDialogs({
           const row = editing;
           onCloseEdit();
           if (!row) return;
-          const ok = await onUpdateService?.(row.id, patch);
+          // Only what changed (the form was filled from these values), so this dialog
+          // never rewrites a field someone else changed meanwhile.
+          const changed = changedFields(patch, {
+            task_description: row.task_description || '',
+            location: row.location || '',
+            service_date: row.service_date?.slice(0, 10) || '',
+            phone: linkedCustomer?.phone || row.phone || '',
+            completion_status: row.completion_status ?? null,
+          });
+          if (Object.keys(changed).length === 0) return;
+          const ok = await onUpdateService?.(row.id, changed);
           if (ok === false) {
             toast.error('שמירת השינויים נכשלה');
             return;

@@ -1,7 +1,9 @@
 import { useJobsContext } from "@/contexts/JobsContext";
 import { useGoogleMapsKey } from "@/hooks/useGoogleMapsKey";
 import { geocodeAddress } from "@/lib/geocodeAddress";
-import { resolveCustomerCard } from "@/lib/customerCardMatch";
+import { changedFields } from "@/lib/changedFields";
+import { decideCard } from "@/lib/customerCardMatch";
+import { insertCustomer } from "@/hooks/useCustomers";
 import { isFilterJob } from "@/lib/idConventions";
 import { splitJobNotes } from "@/lib/jobNotes";
 import { Customer, Job } from "@/types";
@@ -14,6 +16,12 @@ export interface JobDetailsDraft {
   phone: string;
   /** First half of the displayed Job.notes — see src/lib/jobNotes.ts. */
   description: string;
+  /**
+   * The job's version token when the draft was filled. The form saves with the CURRENT
+   * job prop, which realtime may have refreshed meanwhile; its token would let this
+   * stale draft overwrite another admin's change.
+   */
+  updatedAt?: string;
 }
 
 export interface PlaceCoords {
@@ -29,11 +37,16 @@ export interface PendingCustomerUpdate {
   /** Address changed, so the stored coordinates need re-geocoding on confirm. */
   needsGeocode: boolean;
   coords: PlaceCoords | null;
-  /**
-   * No existing card matched this job, so confirming creates one (updateCustomer falls
-   * back to an upsert on the name key). The dialog says so rather than implying an edit.
-   */
+  /** No existing card matched this job, so confirming creates one. */
   isNewCard: boolean;
+  /**
+   * Cards that share only the phone or only the name (BUG_FIX_BRIEF Problem 2 step 1):
+   * the admin says which one is this customer, or that it is someone else.
+   */
+  question?: "samePhone" | "sameName";
+  candidates?: Customer[];
+  /** A filter job has no row: declining the card loses the edit, so the dialog says so. */
+  notSavedYet?: boolean;
 }
 
 /** Seed a draft from a job, falling back to the customer for a missing phone. */
@@ -43,6 +56,7 @@ export function jobDetailsDraft(job: Job, customer?: Customer): JobDetailsDraft 
     city: job.city || "",
     phone: job.phone || customer?.phone || "",
     description: splitJobNotes(job.notes).description,
+    updatedAt: job.updatedAt,
   };
 }
 
@@ -68,7 +82,7 @@ export function useJobDetailsSave() {
   const [pendingCustomerUpdate, setPendingCustomerUpdate] =
     useState<PendingCustomerUpdate | null>(null);
 
-  const applyCustomerUpdate = useCallback(
+  const withCoords = useCallback(
     async (update: PendingCustomerUpdate) => {
       const patch = { ...update.patch };
 
@@ -84,10 +98,20 @@ export function useJobDetailsSave() {
         patch.lng = geocoded?.lng;
         patch.placeId = geocoded?.placeId;
       }
-
-      updateCustomer(update.customerId, patch);
+      return patch;
     },
-    [fetchKey, updateCustomer],
+    [fetchKey],
+  );
+
+  const applyCustomerUpdate = useCallback(
+    async (update: PendingCustomerUpdate) => {
+      if (update.isNewCard) {
+        await insertCustomer({ ...(await withCoords(update)), name: update.customerName });
+      } else {
+        updateCustomer(update.customerId, await withCoords(update));
+      }
+    },
+    [updateCustomer, withCoords],
   );
 
   const saveJobDetails = useCallback(
@@ -101,11 +125,16 @@ export function useJobDetailsSave() {
 
       const jobCustomer = customersList.find((c) => c.id === job.customerId);
       // Malfunctions/installations don't reference a customer row at all, so the card
-      // has to be identified by name/phone before we can offer to update it.
-      const card = resolveCustomerCard(jobCustomer, customersList);
-      // Where a card update would land: the matched card, else the job's own customer,
-      // which updateCustomer upserts by name key.
-      const cardTarget = card ?? jobCustomer;
+      // has to be identified by phone and name before we can offer to update it.
+      const decision = jobCustomer ? decideCard(jobCustomer, customersList) : null;
+      const card = decision?.kind === "reuse" ? decision.card : null;
+      // Where a card update would land: the matched card, else (a new card, or one the
+      // admin picks) the job's own customer. "none": no card at all.
+      const cardTarget = card ?? (decision && decision.kind !== "none" ? jobCustomer : undefined);
+      const question =
+        decision?.kind === "ask"
+          ? { question: decision.reason, candidates: decision.cards }
+          : {};
       const addressChanged =
         !!cardTarget &&
         (location !== (cardTarget.address || "").trim() ||
@@ -119,14 +148,22 @@ export function useJobDetailsSave() {
             toast.error("לא נמצא כרטיס לקוח למשימה זו");
             return;
           }
-          await applyCustomerUpdate({
+          const update = {
             customerId: cardTarget.id,
             customerName: cardTarget.name,
             patch: customerPatch,
             needsGeocode: addressChanged && !!(location || city),
             coords,
             isNewCard: !card,
-          });
+            notSavedYet: true,
+            ...question,
+          };
+          // Its own card: the edit IS the card edit. A new or uncertain card: ask first.
+          if (!card) {
+            setPendingCustomerUpdate(update);
+            return;
+          }
+          await applyCustomerUpdate(update);
           toast.success("כרטיס הלקוח עודכן");
           return;
         }
@@ -141,7 +178,16 @@ export function useJobDetailsSave() {
           jobPatch.lat = coords.lat;
           jobPatch.lng = coords.lng;
         }
-        updateJob(job.id, jobPatch);
+        // Only what changed. Compared with the live job: a field another admin changed
+        // since the draft was filled differs here too and is sent — and then conflicts
+        // on the draft's token instead of overwriting silently.
+        const changed = changedFields(jobPatch, {
+          location: (job.location || "").trim(),
+          city: (job.city || "").trim(),
+          phone: (job.phone || "").trim(),
+        });
+        if (Object.keys(changed).length > 0)
+          updateJob(job.id, changed, draft.updatedAt ?? null);
         toast.success("פרטי המשימה עודכנו");
 
         // Ask wherever the contact details now differ from the card — for every job
@@ -158,6 +204,7 @@ export function useJobDetailsSave() {
             needsGeocode: addressChanged && !!(location || city),
             coords,
             isNewCard: !card,
+            ...question,
           });
         }
       } finally {
@@ -167,13 +214,36 @@ export function useJobDetailsSave() {
     [applyCustomerUpdate, customersList, isSaving, updateJob],
   );
 
-  const confirmCustomerUpdate = useCallback(async () => {
-    if (!pendingCustomerUpdate) return;
-    const update = pendingCustomerUpdate;
-    setPendingCustomerUpdate(null);
-    await applyCustomerUpdate(update);
-    toast.success("כרטיס הלקוח עודכן");
-  }, [applyCustomerUpdate, pendingCustomerUpdate]);
+  // `choice`, for a question: the id of the card the admin says is this customer, or
+  // "new" for a different customer. "Same customer" updates that card's address, and its
+  // phone only if the card has none.
+  const confirmCustomerUpdate = useCallback(
+    async (choice?: string) => {
+      if (!pendingCustomerUpdate) return;
+      let update = pendingCustomerUpdate;
+      setPendingCustomerUpdate(null);
+      const picked = update.candidates?.find((c) => c.id === choice);
+      if (picked) {
+        const { phone, ...rest } = update.patch;
+        update = {
+          ...update,
+          customerId: picked.id,
+          isNewCard: false,
+          patch: picked.phone?.trim() ? rest : { ...rest, phone },
+        };
+      } else if (update.candidates) {
+        update = { ...update, isNewCard: true };
+      }
+      try {
+        await applyCustomerUpdate(update);
+        toast.success(update.isNewCard ? "נפתח כרטיס לקוח חדש" : "כרטיס הלקוח עודכן");
+      } catch (e) {
+        console.error("Failed to save customer card:", e);
+        toast.error("שמירת כרטיס הלקוח נכשלה");
+      }
+    },
+    [applyCustomerUpdate, pendingCustomerUpdate],
+  );
 
   const dismissCustomerUpdate = useCallback(() => {
     setPendingCustomerUpdate(null);

@@ -151,9 +151,10 @@ export default function DailyRoutePage() {
     jobId: string,
     customerId: string,
     jobData: Partial<Pick<Job, 'location' | 'city' | 'notes' | 'estimatedDuration'>>,
-    customerData: Partial<Customer>
+    customerData: Partial<Customer>,
+    token: string | null,
   ) => {
-    updateJob(jobId, jobData);
+    if (Object.keys(jobData).length > 0) updateJob(jobId, jobData, token);
     updateCustomer(customerId, customerData);
     setEditingJobId(null);
     toast.success('המשימה עודכנה בהצלחה');

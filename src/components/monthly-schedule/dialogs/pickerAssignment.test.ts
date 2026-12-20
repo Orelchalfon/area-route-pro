@@ -22,9 +22,9 @@ describe("getPickerAssignment", () => {
       makeJob({ technicianId: "t1", scheduledDate: "2026-08-12" }),
     );
 
-    expect(assignment?.technicianName).toBe("שילה");
+    expect(assignment?.technicianName).toBe("דוד");
     expect(assignment?.dateLabel).toBe("12.8.2026");
-    expect(assignment?.label).toBe("משובץ: שילה · 12.8.2026");
+    expect(assignment?.label).toBe("משובץ: דוד · 12.8.2026");
   });
 
   it("labels a job assigned to a technician with no date", () => {

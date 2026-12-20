@@ -1,7 +1,9 @@
 import { supabase } from '@/integrations/supabase/client';
-import { jobRowMatchesCustomer, phoneVariants } from '@/lib/customerCardMatch';
+import { customerImportKey } from '@/hooks/useCustomers';
+import { MIN_PHONE_KEY_LENGTH, phoneKey, phoneVariants } from '@/lib/customerCardMatch';
 import {
   ID_PREFIX,
+  isDbCustomer,
   isInstallationCustomer,
   isMalfunctionCustomer,
   isOngoingCustomer,
@@ -12,7 +14,7 @@ import {
 } from '@/lib/idConventions';
 import { mapCompletionStatus } from '@/lib/jobMappers';
 import { CompletionStatus, Customer, JobType } from '@/types';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 /**
  * Everything that ever happened at one customer, across all four job tables.
@@ -46,6 +48,11 @@ export interface CustomerVisit {
   city: string;
   /** The call was closed. The visit still counts — that is the whole point. */
   archived: boolean;
+  /**
+   * Matched on name only, phone only, or matches several cards: shown apart as
+   * "ייתכן ששייך ללקוח", never counted as this customer's visit.
+   */
+  possible?: boolean;
 }
 
 export type JobRowShape = {
@@ -116,15 +123,53 @@ function toVisit(
   };
 }
 
-/** Rows the customer_id filter found are trusted; the rest must survive phone/name matching. */
-function keepMatching(
-  rows: JobRowShape[],
-  customer: Pick<Customer, 'name' | 'phone'>,
+/** The board id of the row a job-derived customer was synthesised from. */
+function ownJobKey(customerId: string | undefined): string | null {
+  if (!customerId) return null;
+  if (isMalfunctionCustomer(customerId))
+    return makeMalfunctionJobId(customerId.slice(ID_PREFIX.malfunctionCustomer.length));
+  if (isInstallationCustomer(customerId))
+    return makeInstallationJobId(customerId.slice(ID_PREFIX.installationCustomer.length));
+  if (isOngoingCustomer(customerId))
+    return makeOngoingJobId(customerId.slice(ID_PREFIX.ongoingCustomer.length));
+  return null;
+}
+
+export type VisitCustomer = Pick<Customer, 'name' | 'phone'> & { id?: string };
+
+/**
+ * Whose visit a job row is (BUG_FIX_BRIEF Problem 2 step 5):
+ *  - a row with customer_id is that card's only;
+ *  - a derived customer's own source row is its own;
+ *  - otherwise it is confirmed only when BOTH the name and the phone (at least 7 digits)
+ *    match, and no other card matches it the same way;
+ *  - name only, phone only, or several cards: "possible", shown apart.
+ */
+export function visitMatch(
+  row: JobRowShape,
+  jobKey: string,
+  customer: VisitCustomer,
   uuid: string | null,
-): JobRowShape[] {
-  return rows.filter(
-    (r) => (uuid && r.customer_id === uuid) || jobRowMatchesCustomer(r, customer),
-  );
+  cards: Pick<Customer, 'id' | 'name' | 'phone'>[] = [],
+): 'confirmed' | 'possible' | null {
+  if (row.customer_id) return uuid && row.customer_id === uuid ? 'confirmed' : null;
+  if (jobKey === ownJobKey(customer.id)) return 'confirmed';
+
+  const phone = phoneKey(row.phone);
+  const name = row.customer_name?.trim() ? customerImportKey(row.customer_name) : '';
+  const phoneHit = phone.length >= MIN_PHONE_KEY_LENGTH && phone === phoneKey(customer.phone);
+  const nameHit = !!name && !!customer.name?.trim() && name === customerImportKey(customer.name);
+  if (phoneHit && nameHit) {
+    const others = cards.filter(
+      (c) =>
+        c.id !== customer.id &&
+        isDbCustomer(c.id) &&
+        phoneKey(c.phone) === phone &&
+        customerImportKey(c.name || '') === name,
+    );
+    return others.length === 0 ? 'confirmed' : 'possible';
+  }
+  return phoneHit || nameHit ? 'possible' : null;
 }
 
 /**
@@ -134,57 +179,49 @@ function keepMatching(
  */
 export function buildCustomerVisits(
   rows: CustomerVisitRows,
-  customer: Pick<Customer, 'name' | 'phone'>,
+  customer: VisitCustomer,
   uuid: string | null,
+  cards: Pick<Customer, 'id' | 'name' | 'phone'>[] = [],
 ): CustomerVisit[] {
   const out: CustomerVisit[] = [];
+  const add = (row: JobRowShape, jobKey: string, type: JobType, date: string, description: string) => {
+    const match = visitMatch(row, jobKey, customer, uuid, cards);
+    if (!match) return;
+    const visit = toVisit(row, jobKey, type, date, description);
+    out.push(match === 'possible' ? { ...visit, possible: true } : visit);
+  };
 
-  keepMatching(rows.malfunctions, customer, uuid).forEach((r) =>
-    out.push(
-      toVisit(
-        r,
-        makeMalfunctionJobId(r.id),
-        'malfunction',
-        day(r.scheduled_date, r.malfunction_date, r.created_at),
-        r.description || r.notes || 'תקלה',
-      ),
+  rows.malfunctions.forEach((r) =>
+    add(
+      r,
+      makeMalfunctionJobId(r.id),
+      'malfunction',
+      day(r.scheduled_date, r.malfunction_date, r.created_at),
+      r.description || r.notes || 'תקלה',
     ),
   );
 
-  keepMatching(rows.installations, customer, uuid).forEach((r) =>
-    out.push(
-      toVisit(
-        r,
-        makeInstallationJobId(r.id),
-        'installation',
-        day(r.scheduled_date, r.installation_date, r.created_at),
-        r.product_type || r.notes || 'התקנה',
-      ),
+  rows.installations.forEach((r) =>
+    add(
+      r,
+      makeInstallationJobId(r.id),
+      'installation',
+      day(r.scheduled_date, r.installation_date, r.created_at),
+      r.product_type || r.notes || 'התקנה',
     ),
   );
 
-  // Most reported service rows (calendar-derived) carry no customer_id, so they are also
-  // probed by phone / exact name. Those hits must pass the same match rule as malfunctions;
-  // a row with no phone, name or customer_id can only have come in through the id probe.
-  const keepOngoing = (r: JobRowShape) =>
-    (uuid && r.customer_id === uuid) ||
-    (!r.customer_id && !r.phone && !r.customer_name) ||
-    jobRowMatchesCustomer(r, customer);
-
-  // Reached via customer_id / the row's own id, so no strict phone re-filter: a calendar
-  // row's phone column is usually empty and would drop a genuine match.
-  rows.ongoing.filter(keepOngoing).forEach((r) =>
-    out.push(
-      toVisit(
-        r,
-        makeOngoingJobId(r.id),
-        'filter_replacement',
-        day(r.scheduled_date, r.service_date, r.created_at),
-        r.task_description || r.notes || 'שירות שוטף',
-      ),
+  rows.ongoing.forEach((r) =>
+    add(
+      r,
+      makeOngoingJobId(r.id),
+      'filter_replacement',
+      day(r.scheduled_date, r.service_date, r.created_at),
+      r.task_description || r.notes || 'שירות שוטף',
     ),
   );
 
+  // Found only by this customer's own id in customer_id, so all of them are its visits.
   rows.filters.forEach((r) =>
     out.push(
       toVisit(
@@ -210,12 +247,19 @@ export function buildCustomerVisits(
  * Loads when `customer` is non-null, so callers can pass null while a dialog is closed
  * and pay nothing.
  */
-export function useCustomerVisits(customer: Customer | null) {
-  const [visits, setVisits] = useState<CustomerVisit[]>([]);
+export function useCustomerVisits(
+  customer: Customer | null,
+  // Every card, to tell a visit only this customer matches from one several cards match.
+  cards: Customer[] = [],
+) {
+  const [allVisits, setVisits] = useState<CustomerVisit[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const customerId = customer?.id ?? null;
+  // Read at load time; a card list refresh alone does not reload the history.
+  const cardsRef = useRef(cards);
+  cardsRef.current = cards;
   const customerName = customer?.name ?? '';
   const customerPhone = customer?.phone ?? '';
 
@@ -223,7 +267,7 @@ export function useCustomerVisits(customer: Customer | null) {
     if (!customerId) return [];
 
     const uuid = parseDbCustomerId(customerId);
-    const match = { name: customerName, phone: customerPhone };
+    const match = { id: customerId, name: customerName, phone: customerPhone };
     const variants = phoneVariants(customerPhone);
 
     // Malfunction/installation rows have no customer_id until the backfill runs
@@ -265,9 +309,8 @@ export function useCustomerVisits(customer: Customer | null) {
       probes('malfunctions', MALF_COLUMNS),
       probes('installations', INST_COLUMNS),
       ongoingProbes(),
-      uuid
-        ? [supabase.from('scheduled_filter_services').select(FILTER_COLUMNS).eq('customer_id', uuid)]
-        : [],
+      // This table holds the app-side id (db-cust-…, db-ongoing-cust-…, ics-…), not the uuid.
+      [supabase.from('scheduled_filter_services').select(FILTER_COLUMNS).eq('customer_id', customerId)],
     ];
 
     const results = await Promise.all(groups.flat());
@@ -313,6 +356,7 @@ export function useCustomerVisits(customer: Customer | null) {
       },
       match,
       uuid,
+      cardsRef.current,
     );
   }, [customerId, customerName, customerPhone]);
 
@@ -344,5 +388,7 @@ export function useCustomerVisits(customer: Customer | null) {
     };
   }, [customerId, load]);
 
-  return { visits, loading, error };
+  const visits = useMemo(() => allVisits.filter((v) => !v.possible), [allVisits]);
+  const possibleVisits = useMemo(() => allVisits.filter((v) => v.possible), [allVisits]);
+  return { visits, possibleVisits, loading, error };
 }

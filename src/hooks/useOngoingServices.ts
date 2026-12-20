@@ -30,6 +30,8 @@ export interface OngoingService {
   // Who went and what they wrote: shown in the visit-details dialog.
   technician_id?: string | null;
   completion_notes?: string | null;
+  // Version token for conditional writes; carried onto every Job built from this row.
+  updated_at?: string;
 }
 
 // Full row shape including the scheduling/customer columns added in
@@ -57,6 +59,7 @@ type OngoingServiceRow = {
   completion_notes: string | null;
   notes: string | null;
   source: string | null;
+  updated_at: string;
 };
 
 const ONGOING_SERVICE_COLUMNS = [
@@ -81,6 +84,7 @@ const ONGOING_SERVICE_COLUMNS = [
   'completion_notes',
   'notes',
   'source',
+  'updated_at',
 ].join(',');
 
 /**
@@ -116,6 +120,7 @@ function toService(r: OngoingServiceRow): OngoingService {
     phone: r.phone,
     technician_id: r.technician_id,
     completion_notes: r.completion_notes,
+    updated_at: r.updated_at,
   };
 }
 
@@ -144,7 +149,8 @@ function ongoingToJobAndCustomer(row: OngoingServiceRow): { job: Job; customer: 
     city: row.city || row.location || '',
     email: '',
     product: '',
-    filterReplacementMonth: 1,
+    // A customer built from a request row has no filter cycle of its own (0 = none).
+    filterReplacementMonth: 0,
   };
   const job: Job = {
     id: makeOngoingJobId(row.id),
@@ -163,6 +169,7 @@ function ongoingToJobAndCustomer(row: OngoingServiceRow): { job: Job; customer: 
     completionStatus: mapCompletionStatus(row.completion_status),
     completionNotes: row.completion_notes || undefined,
     createdAt: (row.scheduled_date || row.service_date).slice(0, 10),
+    updatedAt: row.updated_at,
   };
   return { job, customer };
 }
@@ -255,7 +262,8 @@ export function useOngoingServices() {
       const reqJobs: Job[] = [];
       const reqCustomers: Customer[] = [];
       rows
-        .filter(r => r.customer_id || r.scheduled_date || r.technician_id)
+        // Calendar rows linked to a card later (source 'calendar') are history, not requests.
+        .filter(r => (r.customer_id && r.source !== 'calendar') || r.scheduled_date || r.technician_id)
         .forEach(r => {
           const { job, customer } = ongoingToJobAndCustomer(r);
           reqJobs.push(job);

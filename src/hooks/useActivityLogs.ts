@@ -161,17 +161,17 @@ export function useActivityLogs() {
    * job-derived key (`db-malf-cust-…`) carry no uuid, while older entries for the same
    * person may carry the uuid under a different key.
    */
-  const fetchCustomerLogs = useCallback(async (customerId: string): Promise<ActivityLog[]> => {
+  // `alsoKeys`: request-derived ids now shown under this card (their old logs live there).
+  const fetchCustomerLogs = useCallback(async (customerId: string, alsoKeys: string[] = []): Promise<ActivityLog[]> => {
     const uuid = parseDbCustomerId(customerId);
+    const keys = `customer_key.in.(${[customerId, ...alsoKeys].join(',')})`;
     const query = supabase
       .from('activity_logs')
       .select(SELECT_COLUMNS)
       .order('created_at', { ascending: false })
       .limit(CUSTOMER_LOG_LIMIT);
 
-    const { data, error } = await (uuid
-      ? query.or(`customer_key.eq.${customerId},customer_id.eq.${uuid}`)
-      : query.eq('customer_key', customerId));
+    const { data, error } = await query.or(uuid ? `${keys},customer_id.eq.${uuid}` : keys);
 
     if (error) {
       console.error('Error loading customer activity logs:', error);

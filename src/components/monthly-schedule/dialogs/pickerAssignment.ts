@@ -6,13 +6,13 @@ import { Job } from "@/types";
 export type PickerAssignment = {
   technicianName: string;
   dateLabel: string;
-  /** Ready-to-render Hebrew badge text, e.g. "משובץ: שילה · 12.8.2026". */
+  /** Ready-to-render Hebrew badge text, e.g. "משובץ: דוד · 12.8.2026". */
   label: string;
 };
 
 /**
  * Describes an existing board assignment so the picker can mark a job as taken
- * ("already on שילה's day") instead of silently hiding it from the other manager.
+ * ("already on דוד's day") instead of silently hiding it from the other manager.
  *
  * Returns null when the job is not board-assigned. Crucially that includes a
  * returned-for-reschedule call: it keeps its technician/date as documentation of

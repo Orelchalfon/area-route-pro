@@ -1,11 +1,12 @@
+import { showConflictAlert } from "@/components/ConflictAlertDialog";
 import { useActivityLogs } from "@/hooks/useActivityLogs";
 import { useApprovedDays } from "@/hooks/useApprovedDays";
 import { useArrivalConfirmations } from "@/hooks/useArrivalConfirmations";
 import {
   customerDbId,
+  insertCustomer,
   isSelectableCustomer,
   updateCustomerRow,
-  upsertCustomerByImportKey,
   useCustomers,
 } from "@/hooks/useCustomers";
 import { useMalfunctionsInstallations } from "@/hooks/useMalfunctionsInstallations";
@@ -16,9 +17,11 @@ import { supabase } from "@/integrations/supabase/client";
 import { loadCustomersFromCSV } from "@/lib/csvParser";
 import {
   buildUniquePhoneCardIndex,
+  decideCard,
+  derivedCardLinks,
   MIN_PHONE_KEY_LENGTH,
   phoneKey,
-  resolveCustomerCard,
+  uniqueNameIndex,
 } from "@/lib/customerCardMatch";
 import { formatHebrewDateTime } from "@/lib/dates";
 import {
@@ -30,7 +33,13 @@ import {
   JobSyncPatch,
   NewJobInsertInput,
 } from "@/lib/dbJobSync";
+import { ConflictError, conditionalWrite } from "@/lib/conditionalWrite";
 import { getDbSyncStatus } from "@/lib/dbSyncStatus";
+import {
+  FilterWriteAction,
+  forgetFilterRow,
+  writeFilterServiceRow,
+} from "@/lib/filterServiceWrite";
 import { joinJobNotes, splitJobNotes } from "@/lib/jobNotes";
 import { isReturnedForReschedule } from "@/pages/job-category/assignmentBuckets";
 import {
@@ -49,7 +58,9 @@ import {
   makeMalfunctionCustomerId,
   makeMalfunctionJobId,
   makeOngoingJobId,
+  parseDbCustomerId,
 } from "@/lib/idConventions";
+import { savePreviousVisit } from "@/lib/previousVisit";
 import { buildCalendarServiceData } from "@/lib/ongoingServiceCalendar";
 import {
   COMPLETION_STATUS_LABELS,
@@ -63,8 +74,10 @@ import {
   SERVICE_TRACK_CONFIG,
   ServiceTrack,
 } from "@/types";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+
+export const CONFLICT_MESSAGE = "מנהל אחר שינה את המשימה בזמן שערכת. השינוי שלך לא נשמר. פתח את המשימה שוב ונסה מחדש.";
 
 function shouldResetStoredCoords(data: Partial<Customer>) {
   const updatesAddress =
@@ -182,81 +195,116 @@ export function useJobs() {
 
   useResumeRefresh(refreshAll);
 
+  // Refetch every source a failed or conflicting write can touch, so the screen shows
+  // what the database holds instead of the lost optimistic change.
+  const refreshAfterFailure = useCallback(() => {
+    void refreshDbJobs();
+    void refreshScheduledFilterServices();
+    void refreshOngoingServices();
+  }, [refreshDbJobs, refreshScheduledFilterServices, refreshOngoingServices]);
+
   const handlePersistFailure = useCallback(
     (message: string, error: unknown) => {
       console.error(message, error);
-      toast.error("שמירת השינוי נכשלה", {
-        description: "הנתונים יסונכרנו מחדש",
-      });
-      void refreshDbJobs();
-      void refreshScheduledFilterServices();
+      if (error instanceof ConflictError) {
+        showConflictAlert(
+          error.deleted ? "המשימה נמחקה או נסגרה מאז שנפתחה" : CONFLICT_MESSAGE,
+        );
+      } else {
+        toast.error("שמירת השינוי נכשלה", {
+          description: "הנתונים יסונכרנו מחדש",
+        });
+      }
+      refreshAfterFailure();
     },
-    [refreshDbJobs, refreshScheduledFilterServices],
+    [refreshAfterFailure],
   );
 
-  const persistDbJob = useCallback(async (jobId: string, data: JobSyncPatch) => {
-    const ref = getDbJobRef(jobId);
-    if (!ref) return;
+  // Writes one db-* row and resolves to its new token. `token` undefined = last-write-wins
+  // (as before); a string or null = a protected save, conditional on that token.
+  const persistDbJob = useCallback(
+    async (jobId: string, data: JobSyncPatch, token?: string | null): Promise<string | undefined> => {
+      const ref = getDbJobRef(jobId);
+      if (!ref) return undefined;
+      const table = () => supabase.from(ref.table);
+      const patch = buildDbJobUpdatePatch(ref.table, data);
 
-    switch (ref.table) {
-      case "malfunctions": {
-        const { error } = await supabase
-          .from("malfunctions")
-          .update(buildDbJobUpdatePatch(ref.table, data))
-          .eq("id", ref.dbId);
+      if (token === undefined) {
+        const { data: rows, error } = await table()
+          .update(patch)
+          .eq("id", ref.dbId)
+          .select("updated_at");
         if (error) throw error;
-        break;
+        return (rows as { updated_at: string }[] | null)?.[0]?.updated_at;
       }
-      case "installations": {
-        const { error } = await supabase
-          .from("installations")
-          .update(buildDbJobUpdatePatch(ref.table, data))
-          .eq("id", ref.dbId);
-        if (error) throw error;
-        break;
-      }
-      case "ongoing_services": {
-        const { error } = await supabase
-          .from("ongoing_services")
-          .update(buildDbJobUpdatePatch(ref.table, data))
-          .eq("id", ref.dbId);
-        if (error) throw error;
-        break;
-      }
-    }
+      return conditionalWrite(
+        `${ref.table}:${ref.dbId}`,
+        token,
+        async (sent) => {
+          const { data: rows, error } = await table()
+            .update(patch)
+            .eq("id", ref.dbId)
+            .eq("updated_at", sent)
+            .select("updated_at");
+          return { data: rows as { updated_at: string }[] | null, error };
+        },
+        async () => {
+          const { data: row } = await table().select("id").eq("id", ref.dbId).maybeSingle();
+          return !!row;
+        },
+      );
+    },
+    [],
+  );
+
+  // Keep the in-memory job's token in step with this browser's own write.
+  const applyToken = useCallback((jobId: string, updatedAt: string | undefined) => {
+    if (!updatedAt) return;
+    setJobs((prev) => prev.map((j) => (j.id === jobId ? { ...j, updatedAt } : j)));
   }, []);
+
+  // Who a previous visit belongs to, for the archived row that keeps it (previousVisit.ts).
+  const visitOwner = useCallback(
+    (job: Job) => {
+      const customer = customersList.find((c) => c.id === job.customerId);
+      return {
+        label: JOB_TYPE_CONFIG[job.type].label,
+        customerName: customer?.name || null,
+        phone: job.phone || customer?.phone || null,
+        customerId: parseDbCustomerId(job.customerId),
+      };
+    },
+    [customersList],
+  );
 
   // Filter (ongoing-service) jobs are synthetic and have no malfunctions/installations
   // row, so persistDbJob no-ops for them. Their scheduling lives in scheduled_filter_services
-  // keyed by job_key (= the synthetic job id), upserted here.
+  // keyed by job_key (= the synthetic job id). No blind upsert: see filterServiceWrite.ts.
   const persistFilterServiceRow = useCallback(
-    async (
+    (
       job: Job,
       technicianId: string,
       scheduledDate: string,
       scheduledTime: string,
-    ) => {
-      const { error } = await supabase
-        .from("scheduled_filter_services")
-        .upsert(
-          {
-            job_key: job.id,
-            customer_id: job.customerId,
-            scheduled_date: scheduledDate,
-            scheduled_time: scheduledTime || null,
-            technician_id: technicianId || null,
-            status: "confirmed",
-            estimated_duration: job.estimatedDuration,
-            location: job.location || "",
-            city: job.city || "",
-            notes: job.notes || "",
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: "job_key" },
-        );
-      if (error) throw error;
-    },
-    [],
+      action: FilterWriteAction,
+    ) =>
+      writeFilterServiceRow(
+        {
+          job_key: job.id,
+          customer_id: job.customerId,
+          scheduled_date: scheduledDate,
+          scheduled_time: scheduledTime || null,
+          technician_id: technicianId || null,
+          estimated_duration: job.estimatedDuration,
+          location: job.location || "",
+          city: job.city || "",
+          notes: job.notes || "",
+        },
+        action,
+        !!job.hasRow,
+        visitOwner(job),
+      ),
+    [visitOwner],
   );
 
   // Persist a technician's completion report for a synthetic filter job (filter-…),
@@ -265,7 +313,7 @@ export function useJobs() {
   // it there lets the change reach the manager board via that table's realtime channel.
   const persistFilterServiceCompletion = useCallback(
     async (jobId: string, completionStatus: CompletionStatus, notes: string) => {
-      const { error } = await supabase
+      const { data, error } = await supabase
         .from("scheduled_filter_services")
         .update({
           status: "completed",
@@ -273,19 +321,23 @@ export function useJobs() {
           completion_notes: notes,
           updated_at: new Date().toISOString(),
         })
-        .eq("job_key", jobId);
+        .eq("job_key", jobId)
+        // A closed or returned job must not be revived by a late report.
+        .neq("status", "archived")
+        .select("job_key");
       if (error) throw error;
+      if (!data?.length) throw new ConflictError(true);
     },
     [],
   );
 
   const persistDbJobSafely = useCallback(
-    (jobId: string, data: JobSyncPatch) => {
-      void persistDbJob(jobId, data).catch((error) =>
-        handlePersistFailure(`Failed to persist job ${jobId}`, error),
-      );
+    (jobId: string, data: JobSyncPatch, token?: string | null) => {
+      void persistDbJob(jobId, data, token)
+        .then((next) => applyToken(jobId, next))
+        .catch((error) => handlePersistFailure(`Failed to persist job ${jobId}`, error));
     },
-    [handlePersistFailure, persistDbJob],
+    [applyToken, handlePersistFailure, persistDbJob],
   );
 
   // Undo a technician's completion report for a synthetic filter job (filter-…),
@@ -320,7 +372,7 @@ export function useJobs() {
       scheduledDate: string,
       scheduledTime: string,
     ) => {
-      void persistFilterServiceRow(job, technicianId, scheduledDate, scheduledTime).catch((error) =>
+      void persistFilterServiceRow(job, technicianId, scheduledDate, scheduledTime, "schedule").catch((error) =>
         handlePersistFailure(`Failed to persist scheduled filter service ${job.id}`, error),
       );
     },
@@ -363,6 +415,7 @@ export function useJobs() {
 
   // Remove a scheduled filter job: delete the DB row and drop it from global jobs.
   const unassignFilterService = useCallback((jobId: string) => {
+    forgetFilterRow(jobId);
     void supabase
       .from("scheduled_filter_services")
       .delete()
@@ -405,6 +458,42 @@ export function useJobs() {
       });
   }, [baseCustomersLoaded, dbBaseCustomers]);
 
+  // A request row whose customer is an existing card (unique phone + same name) shows
+  // under that card, not as a second customer. Customers with a scheduled filter job keep
+  // their own id, because that job's id is built from it.
+  // Same content keeps the same Map, so the merges below do not re-run (and overwrite
+  // local edits with the last fetch) on every unrelated refresh.
+  const derivedLinksRef = useRef(new Map<string, string>());
+  const derivedLinks = useMemo(() => {
+    const next = derivedCardLinks(
+      [...dbCustomers, ...ongoingCustomers.filter((c) => isOngoingCustomer(c.id))],
+      dbBaseCustomers,
+      new Set(scheduledFilterJobs.map((j) => j.customerId)),
+    );
+    const prev = derivedLinksRef.current;
+    const same = next.size === prev.size && [...next].every(([k, v]) => prev.get(k) === v);
+    if (!same) derivedLinksRef.current = next;
+    return derivedLinksRef.current;
+  }, [dbCustomers, ongoingCustomers, dbBaseCustomers, scheduledFilterJobs]);
+  const linkToCards = useCallback(
+    (list: Job[]) =>
+      list.map((j) => {
+        const card = derivedLinks.get(j.customerId);
+        return card ? { ...j, customerId: card } : j;
+      }),
+    [derivedLinks],
+  );
+
+  // A card's history also shows the logs written under the request ids linked to it.
+  const fetchLinkedCustomerLogs = useCallback(
+    (customerId: string) =>
+      fetchCustomerLogs(
+        customerId,
+        [...derivedLinks].filter(([, card]) => card === customerId).map(([id]) => id),
+      ),
+    [fetchCustomerLogs, derivedLinks],
+  );
+
   // Sync malfunctions + installations from DB (replaces previous CSV loaders)
   useEffect(() => {
     if (!dataLoaded || !dbLoaded) return;
@@ -413,16 +502,16 @@ export function useJobs() {
       const withoutDb = prev.filter(
         (c) => !isMalfunctionCustomer(c.id) && !isInstallationCustomer(c.id),
       );
-      return [...withoutDb, ...dbCustomers];
+      return [...withoutDb, ...dbCustomers.filter((c) => !derivedLinks.has(c.id))];
     });
 
     setJobs((prev) => {
       const withoutDb = prev.filter(
         (j) => !isMalfunctionJob(j.id) && !isInstallationJob(j.id),
       );
-      return [...withoutDb, ...dbJobs];
+      return [...withoutDb, ...linkToCards(dbJobs)];
     });
-  }, [dataLoaded, dbLoaded, dbJobs, dbCustomers, dbLastSyncedAt]);
+  }, [dataLoaded, dbLoaded, dbJobs, dbCustomers, dbLastSyncedAt, derivedLinks, linkToCards]);
 
   // Merge persisted scheduled filter (ongoing-service) jobs from the DB. These reconcile
   // with the board's synthetic filter ids via job_key (id === job_key), so a job that was
@@ -435,7 +524,11 @@ export function useJobs() {
       // approve path) so it can't hijack the ongoing_services-sourced job of the same id.
       const filterOnly = scheduledFilterJobs.filter((j) => isFilterJob(j.id));
       const loadedIds = new Set(filterOnly.map((j) => j.id));
-      const withoutLoaded = prev.filter((j) => !loadedIds.has(j.id));
+      // A job that came from a row which the refetch no longer returns was archived or
+      // deleted (by another admin, too): drop it. Generated jobs never had a row and stay.
+      const withoutLoaded = prev.filter(
+        (j) => !loadedIds.has(j.id) && !(isFilterJob(j.id) && j.hasRow),
+      );
       return [...withoutLoaded, ...filterOnly];
     });
   }, [scheduledFilterLoaded, scheduledFilterJobs]);
@@ -448,16 +541,18 @@ export function useJobs() {
     if (!ongoingLoaded) return;
     setCustomersList((prev) => {
       const withoutOngoing = prev.filter((c) => !isOngoingCustomer(c.id));
-      const derived = ongoingCustomers.filter((c) => isOngoingCustomer(c.id));
+      const derived = ongoingCustomers.filter(
+        (c) => isOngoingCustomer(c.id) && !derivedLinks.has(c.id),
+      );
       return [...withoutOngoing, ...derived];
     });
     setJobs((prev) => {
       const withoutOngoing = prev.filter(
         (j) => !isOngoingJob(j.id),
       );
-      return [...withoutOngoing, ...ongoingJobs];
+      return [...withoutOngoing, ...linkToCards(ongoingJobs)];
     });
-  }, [ongoingLoaded, ongoingJobs, ongoingCustomers]);
+  }, [ongoingLoaded, ongoingJobs, ongoingCustomers, derivedLinks, linkToCards]);
 
   // Reveal the board only once all sources are loaded. Declared after the
   // merge effects above so, on the commit where the last source resolves, their
@@ -473,52 +568,33 @@ export function useJobs() {
   useEffect(() => {
     if (!icsLoaded || !dataLoaded || icsCustomers.length === 0) return;
 
-    // Precompute each calendar customer's normalized name forms once so the nested
-    // name-matching below doesn't re-run .trim()/.toLowerCase() on every comparison.
-    // `trimmed` is case-sensitive and `lower` is case-insensitive, matching the exact
-    // semantics of the original conditions (exact = lowercased; substring = trim-only).
-    const icsNorm = icsCustomers.map((ic) => {
-      const trimmed = ic.name.trim();
-      return { ic, trimmed, lower: trimmed.toLowerCase() };
-    });
+    // Exact normalised names only, and only when exactly one card has the name
+    // (BUG_FIX_BRIEF Problem 2 step 3): substring matching merged "דנה לוי" into
+    // "דנה לוי אברהם", and a shared name is not one person.
+    const icsByName = uniqueNameIndex(icsCustomers);
 
     // Update existing customers with calendar data (match by name). Drop any
     // previously-added calendar-only customers first so a realtime refresh re-syncs
     // instead of accumulating stale ics-c entries.
     setCustomersList((prev) => {
-      const updated = prev
-        .filter((c) => !isIcsCustomer(c.id))
+      const kept = prev.filter((c) => !isIcsCustomer(c.id));
+      const cardsByName = uniqueNameIndex(kept);
+      const updated = kept
         .map((c) => {
-          const ct = c.name.trim();
-          const cl = ct.toLowerCase();
-          const match = icsNorm.find(
-            (n) =>
-              n.lower === cl ||
-              ct.includes(n.trimmed) ||
-              n.trimmed.includes(ct),
-          );
-          if (match) {
+          const ic = cardsByName.get(c.name) === c ? icsByName.get(c.name) : undefined;
+          if (ic) {
             return {
               ...c,
-              filterReplacementMonth: match.ic.filterReplacementMonth,
-              serviceTrack: c.serviceTrack || match.ic.serviceTrack,
-              city: c.city || match.ic.city,
+              filterReplacementMonth: ic.filterReplacementMonth,
+              serviceTrack: c.serviceTrack || ic.serviceTrack,
+              city: c.city || ic.city,
             };
           }
           return c;
         });
 
-      // Add calendar customers that don't already exist (by name). Build the existing
-      // lowercased names once instead of per-candidate.
-      const existingLower = updated.map((c) => c.name.trim().toLowerCase());
-      const newCustomers = icsNorm
-        .filter(
-          (n) =>
-            !existingLower.some(
-              (en) => en.includes(n.lower) || n.lower.includes(en),
-            ),
-        )
-        .map((n) => n.ic);
+      // Add calendar customers whose exact name no card has.
+      const newCustomers = icsCustomers.filter((ic) => !cardsByName.has(ic.name));
 
       return [...updated, ...newCustomers];
     });
@@ -531,22 +607,13 @@ export function useJobs() {
       // Precompute lookups once: calendar customer by id, and existing customers'
       // normalized names (same case-sensitivity split as above).
       const icsById = new Map(icsCustomers.map((ic) => [ic.id, ic]));
-      const custNorm = customersList.map((c) => {
-        const trimmed = c.name.trim();
-        return { c, trimmed, lower: trimmed.toLowerCase() };
-      });
+      const cardsByName = uniqueNameIndex(
+        customersList.filter((c) => !isIcsCustomer(c.id)),
+      );
       const newJobs = icsJobs.map((job) => {
         const icsCustomer = icsById.get(job.customerId);
-        if (!icsCustomer) return job;
-
-        const it = icsCustomer.name.trim();
-        const il = it.toLowerCase();
-        const match = custNorm.find(
-          (n) =>
-            n.lower === il || n.trimmed.includes(it) || it.includes(n.trimmed),
-        );
-
-        return match ? { ...job, customerId: match.c.id } : job;
+        const match = icsCustomer && cardsByName.get(icsCustomer.name);
+        return match ? { ...job, customerId: match.id } : job;
       });
 
       return [...withoutIcs, ...newJobs];
@@ -568,6 +635,12 @@ export function useJobs() {
     );
   };
 
+  // Saves a day's stops and resolves to the ids that were NOT saved.
+  //
+  // `protect` is for the day dialog only (BUG_FIX_BRIEF Problem 1 step 4): each db-* row
+  // is written conditionally on the token of the dialog's copy (jobObjects), never on
+  // `jobs`, and failures are left to the caller (one toast, one refetch). The other
+  // callers (append, swap, DailyRoutePage) stay last-write-wins with per-row error toasts.
   const approveDaySchedule = (
     assignments: {
       jobId: string;
@@ -576,8 +649,12 @@ export function useJobs() {
       scheduledTime: string;
     }[],
     jobObjects?: Job[],
-  ) => {
+    options?: { protect?: boolean },
+  ): Promise<string[]> => {
+    const protect = !!options?.protect;
     const assignmentMap = new Map(assignments.map((a) => [a.jobId, a]));
+    const known = new Map(jobs.map((j) => [j.id, j]));
+    const copies = new Map((jobObjects ?? []).map((j) => [j.id, j]));
 
     // Approving a day schedules rows too, so it has to name them exactly as assignJob
     // does. Without this an ongoing row reaches the board with customer_name still NULL
@@ -592,104 +669,75 @@ export function useJobs() {
       if (name) resolvedNames.set(job.id, name);
     }
 
-    setJobs((prev) => {
-      const existingIds = new Set(prev.map((j) => j.id));
-
-      // Update existing jobs
-      const updated = prev.map((j) => {
-        const assignment = assignmentMap.get(j.id);
-        if (assignment) {
-          // Re-approving a day must not wipe a stop the technician already reported:
-          // same slot + already completed = nothing to schedule. A moved slot re-opens it.
-          if (
-            j.status === "completed" &&
-            j.technicianId === assignment.technicianId &&
-            j.scheduledDate === assignment.scheduledDate &&
-            j.scheduledTime === assignment.scheduledTime
-          ) {
-            return j;
-          }
-          addLog(
-            j.customerId,
-            "שיבוץ",
-            `שובץ לתאריך ${assignment.scheduledDate} בשעה ${assignment.scheduledTime}`,
-            j.id,
-          );
-          // Route by id, not by type: db-ongoing-* rows are typed "filter_replacement"
-          // yet live in the ongoing_services table, so routing on type wrongly sent them
-          // to scheduled_filter_services and their real row never got status:'confirmed'
-          // (the ongoing merge then reverted them to 'draft' → dropped from the tech view).
-          if (getDbJobRef(j.id)) {
-            const resolvedName = resolvedNames.get(j.id);
-            persistDbJobSafely(j.id, {
-              status: "confirmed",
-              technicianId: assignment.technicianId,
-              scheduledDate: assignment.scheduledDate,
-              scheduledTime: assignment.scheduledTime,
-              ...(resolvedName ? { customerName: resolvedName } : {}),
-            });
-          } else if (isFilterJob(j.id)) {
-            persistFilterServiceRowSafely(
-              j,
-              assignment.technicianId,
-              assignment.scheduledDate,
-              assignment.scheduledTime,
-            );
-          }
-          return {
-            ...j,
-            status: "confirmed" as JobStatus,
+    // Writes are started here, outside any setJobs updater (React may run an updater
+    // twice), and awaited together below.
+    const writes: { jobId: string; done: Promise<unknown> }[] = [];
+    const scheduled = new Map<string, Job>();
+    for (const assignment of assignments) {
+      const j = known.get(assignment.jobId) ?? copies.get(assignment.jobId);
+      if (!j) continue;
+      // Re-approving a day must not wipe a stop the technician already reported:
+      // same slot + already completed = nothing to schedule. A moved slot re-opens it.
+      if (
+        j.status === "completed" &&
+        j.technicianId === assignment.technicianId &&
+        j.scheduledDate === assignment.scheduledDate &&
+        j.scheduledTime === assignment.scheduledTime
+      ) {
+        continue;
+      }
+      addLog(
+        j.customerId,
+        "שיבוץ",
+        `שובץ לתאריך ${assignment.scheduledDate} בשעה ${assignment.scheduledTime}`,
+        j.id,
+      );
+      // Route by id, not by type: db-ongoing-* rows are typed "filter_replacement"
+      // yet live in the ongoing_services table, so routing on type wrongly sent them
+      // to scheduled_filter_services and their real row never got status:'confirmed'
+      // (the ongoing merge then reverted them to 'draft' → dropped from the tech view).
+      if (getDbJobRef(j.id)) {
+        const resolvedName = resolvedNames.get(j.id);
+        const token = protect ? (copies.get(j.id)?.updatedAt ?? null) : undefined;
+        const done = persistDbJob(
+          j.id,
+          {
+            status: "confirmed",
             technicianId: assignment.technicianId,
             scheduledDate: assignment.scheduledDate,
             scheduledTime: assignment.scheduledTime,
-          };
-        }
-        return j;
-      });
-
-      // Add jobs that don't exist in global state yet (e.g. locally-generated filter jobs)
-      if (jobObjects) {
-        for (const job of jobObjects) {
-          if (!existingIds.has(job.id)) {
-            const assignment = assignmentMap.get(job.id);
-            if (assignment) {
-              addLog(
-                job.customerId,
-                "שיבוץ",
-                `שובץ לתאריך ${assignment.scheduledDate} בשעה ${assignment.scheduledTime}`,
-                job.id,
-              );
-              // Route by id (see the update loop above): db-ongoing-* must persist to
-              // ongoing_services, not scheduled_filter_services, despite its type.
-              if (getDbJobRef(job.id)) {
-                const resolvedName = resolvedNames.get(job.id);
-                persistDbJobSafely(job.id, {
-                  status: "confirmed",
-                  technicianId: assignment.technicianId,
-                  scheduledDate: assignment.scheduledDate,
-                  scheduledTime: assignment.scheduledTime,
-                  ...(resolvedName ? { customerName: resolvedName } : {}),
-                });
-              } else if (isFilterJob(job.id)) {
-                persistFilterServiceRowSafely(
-                  job,
-                  assignment.technicianId,
-                  assignment.scheduledDate,
-                  assignment.scheduledTime,
-                );
-              }
-              updated.push({
-                ...job,
-                status: "confirmed" as JobStatus,
-                technicianId: assignment.technicianId,
-                scheduledDate: assignment.scheduledDate,
-                scheduledTime: assignment.scheduledTime,
-              });
-            }
-          }
-        }
+            ...(resolvedName ? { customerName: resolvedName } : {}),
+          },
+          token,
+        ).then((next) => applyToken(j.id, next));
+        writes.push({ jobId: j.id, done });
+      } else if (isFilterJob(j.id)) {
+        writes.push({
+          jobId: j.id,
+          done: persistFilterServiceRow(
+            j,
+            assignment.technicianId,
+            assignment.scheduledDate,
+            assignment.scheduledTime,
+            "save-order",
+          ),
+        });
       }
+      scheduled.set(j.id, {
+        ...j,
+        status: "confirmed" as JobStatus,
+        technicianId: assignment.technicianId,
+        scheduledDate: assignment.scheduledDate,
+        scheduledTime: assignment.scheduledTime,
+      });
+    }
 
+    // Existing jobs are updated in place; jobs not in global state yet (e.g.
+    // locally-generated filter jobs) are appended.
+    setJobs((prev) => {
+      const existingIds = new Set(prev.map((j) => j.id));
+      const updated = prev.map((j) => scheduled.get(j.id) ?? j);
+      for (const [id, job] of scheduled) if (!existingIds.has(id)) updated.push(job);
       return updated;
     });
 
@@ -707,25 +755,17 @@ export function useJobs() {
         ),
       );
     }
-  };
 
-  const completeJob = (jobId: string, notes: string) => {
-    setJobs((prev) =>
-      prev.map((j) =>
-        j.id === jobId
-          ? {
-              ...j,
-              status: "completed" as JobStatus,
-              completionNotes: notes,
-              completionStatus: "done" as CompletionStatus,
-            }
-          : j,
-      ),
-    );
-    persistDbJobSafely(jobId, {
-      status: "completed",
-      completionNotes: notes,
-      completionStatus: "done",
+    return Promise.allSettled(writes.map((w) => w.done)).then((results) => {
+      const failed = writes.filter((_, i) => results[i].status === "rejected");
+      if (failed.length === 0) return [];
+      results.forEach((r, i) => {
+        if (r.status !== "rejected") return;
+        if (protect) console.error(`Day save: ${writes[i].jobId} not saved`, r.reason);
+        else handlePersistFailure(`Failed to persist job ${writes[i].jobId}`, r.reason);
+      });
+      if (protect) refreshAfterFailure();
+      return failed.map((w) => w.jobId);
     });
   };
 
@@ -826,6 +866,8 @@ export function useJobs() {
   // filter-… ids). Used by closeJob/archiveJob so closed/deleted filter jobs don't reload
   // onto the board or the service list.
   const archiveFilterServiceRow = useCallback((jobId: string) => {
+    // Rescheduling it later must insert or revive the archived row, not update it.
+    forgetFilterRow(jobId);
     void supabase
       .from("scheduled_filter_services")
       .update({ status: "archived", updated_at: new Date().toISOString() })
@@ -963,45 +1005,6 @@ export function useJobs() {
     [archiveFilterServiceRow, persistDbJobSafely, addLog],
   );
 
-  const completeFilterJob = (jobId: string) => {
-    setJobs((prev) => {
-      const job = prev.find((j) => j.id === jobId);
-      if (!job || job.type !== "filter_replacement") {
-        persistDbJobSafely(jobId, { status: "completed" });
-        return prev.map((j) =>
-          j.id === jobId ? { ...j, status: "completed" as JobStatus } : j,
-        );
-      }
-      persistDbJobSafely(jobId, { status: "completed" });
-      const updated = prev.map((j) =>
-        j.id === jobId ? { ...j, status: "completed" as JobStatus } : j,
-      );
-      const customer = customersList.find((c) => c.id === job.customerId);
-      const currentYear = parseInt(job.createdAt.split("-")[0]);
-      const nextYear = currentYear + 1;
-      const month =
-        customer?.filterReplacementMonth ||
-        parseInt(job.createdAt.split("-")[1]);
-      const nextJobId = `filter-${nextYear}-${month}-${job.customerId}`;
-      if (!updated.find((j) => j.id === nextJobId)) {
-        const newJob: Job = {
-          id: nextJobId,
-          type: "filter_replacement",
-          status: "draft",
-          priority: "low",
-          customerId: job.customerId,
-          estimatedDuration: 25,
-          location: customer?.address || job.location,
-          city: customer?.city || job.city,
-          notes: "החלפת פילטר שנתית",
-          createdAt: `${nextYear}-${String(month).padStart(2, "0")}-01`,
-        };
-        updated.push(newJob);
-      }
-      return updated;
-    });
-  };
-
   // A name for an ongoing_services row that has none of its own.
   //
   // Calendar rows arrive with customer_id AND customer_name null, so
@@ -1087,7 +1090,7 @@ export function useJobs() {
       );
     }
 
-    persistDbJobSafely(jobId, {
+    const patch: JobSyncPatch = {
       technicianId,
       scheduledDate,
       scheduledTime,
@@ -1099,7 +1102,32 @@ export function useJobs() {
             completionNotes: null,
           }
         : {}),
-    });
+    };
+    if (!job || !clearsPreviousVisit || !job.completionStatus || !job.scheduledDate) {
+      persistDbJobSafely(jobId, patch);
+      return;
+    }
+    // Save the previous visit as its own row first; the report is cleared only after.
+    const ref = getDbJobRef(jobId);
+    const customer = customersList.find((c) => c.id === job.customerId);
+    void (async () => {
+      let customerId = parseDbCustomerId(job.customerId);
+      if (!customerId && ref) {
+        const { data } = await supabase.from(ref.table).select("customer_id").eq("id", ref.dbId);
+        customerId = (data as { customer_id: string | null }[] | null)?.[0]?.customer_id ?? null;
+      }
+      await savePreviousVisit({
+        ...visitOwner(job),
+        customerId,
+        scheduledDate: job.scheduledDate!,
+        technicianId: job.technicianId ?? null,
+        completionStatus: job.completionStatus!,
+        completionNotes: job.completionNotes ?? null,
+        address: job.location || customer?.address || null,
+        city: job.city || customer?.city || null,
+      });
+      applyToken(jobId, await persistDbJob(jobId, patch));
+    })().catch((error) => handlePersistFailure(`Failed to persist job ${jobId}`, error));
   };
 
   // `description` is the first half of the displayed `Job.notes` string and lives in
@@ -1120,6 +1148,9 @@ export function useJobs() {
         | "phone"
       >
     > & { lat?: number; lng?: number; description?: string },
+    // The token of the copy the form edited (`copy.updatedAt ?? null`). Undefined keeps
+    // the old last-write-wins save; only the edit forms pass it.
+    token?: string | null,
   ) => {
     const { description, ...jobFields } = data;
 
@@ -1144,7 +1175,7 @@ export function useJobs() {
     // precisely the bug this whole path exists to close, so it is guarded structurally
     // rather than left to the caller's type.
     const { customerName: _ignored, ...persistable } = data as JobSyncPatch;
-    persistDbJobSafely(jobId, persistable);
+    persistDbJobSafely(jobId, persistable, token);
   };
 
   const unassignJob = (jobId: string) => {
@@ -1168,26 +1199,30 @@ export function useJobs() {
     });
   };
 
-  // Back up a customer to the customers table so every request links to a persisted
-  // customer. No-op for customers already in the table.
-  //
-  // resolveCustomerCard FIRST is load-bearing, not a nicety. A job-derived customer
-  // (db-malf-cust-* / db-inst-cust-*, e.g. the one a follow-up task inherits from its
-  // source job) has no row of its own, so it used to go straight to the import_key
-  // upsert. But a card created inside the app has import_key NULL, and NULL never
-  // conflicts on a unique index — so the upsert could not see the existing customer and
-  // INSERTed a second, identical one. That is where every duplicate customer came from.
+  // The card a new request links to (BUG_FIX_BRIEF Problem 2 step 1). This caller cannot
+  // ask the admin, so when only the phone or only the name matches a card it writes no
+  // card and the request is created without one; the admin links it by hand later
+  // (owner decision 2026-12-20). Never an upsert by name: that merged two different
+  // people with one name into one card.
+  // Cards this session inserted, by the customer they were made for. A loop that opens
+  // several requests for one new customer (service-call options, follow-ups) sees a stale
+  // customersList on every pass, so without this each pass inserted another card.
+  const insertedCardsRef = useRef(new Map<string, Promise<Customer | undefined>>());
   const ensureCustomerInDb = useCallback(
     async (customer?: Customer): Promise<Customer | undefined> => {
       if (!customer) return undefined;
-      const card = resolveCustomerCard(customer, customersList);
-      if (card) return card;
-      try {
-        return await upsertCustomerByImportKey(customer);
-      } catch (e) {
+      const pending = insertedCardsRef.current.get(customer.id);
+      if (pending) return pending;
+      const decision = decideCard(customer, customersList);
+      if (decision.kind === "reuse") return decision.card;
+      if (decision.kind !== "insert") return undefined;
+      const inserted = insertCustomer(customer).catch((e) => {
         console.error("Failed to back up customer to DB:", e);
-        return customer;
-      }
+        insertedCardsRef.current.delete(customer.id); // let the next request retry
+        return undefined;
+      });
+      insertedCardsRef.current.set(customer.id, inserted);
+      return inserted;
     },
     [customersList],
   );
@@ -1255,24 +1290,27 @@ export function useJobs() {
 
     let newId: string | null = null;
     let newDbId: string | null = null;
+    let newToken: string | undefined;
     try {
       if (data.type === "malfunction") {
         const { data: row, error } = await supabase
           .from("malfunctions")
           .insert(buildMalfunctionInsert(input))
-          .select("id")
+          .select("id, updated_at")
           .single();
         if (error) throw error;
         newDbId = row.id;
+        newToken = row.updated_at;
         newId = makeMalfunctionJobId(row.id);
       } else if (data.type === "installation") {
         const { data: row, error } = await supabase
           .from("installations")
           .insert(buildInstallationInsert(input))
-          .select("id")
+          .select("id, updated_at")
           .single();
         if (error) throw error;
         newDbId = row.id;
+        newToken = row.updated_at;
         newId = makeInstallationJobId(row.id);
       } else {
         const serviceDate =
@@ -1282,9 +1320,10 @@ export function useJobs() {
         const { data: row, error } = await supabase
           .from("ongoing_services")
           .insert(buildOngoingServiceInsert(input, serviceDate))
-          .select("id")
+          .select("id, updated_at")
           .single();
         if (error) throw error;
+        newToken = row.updated_at;
         newId = makeOngoingJobId(row.id);
       }
     } catch (e) {
@@ -1312,7 +1351,7 @@ export function useJobs() {
           city: oneTime.city || "",
           email: "",
           product: "",
-          filterReplacementMonth: 1,
+          filterReplacementMonth: 0, // no filter cycle of its own
         };
         setCustomersList((prev) => [...prev, syntheticCustomer]);
       }
@@ -1338,6 +1377,7 @@ export function useJobs() {
       createdAt: new Date().toISOString().split("T")[0],
       // date stamp — when the request is opened (Hebrew display, date + time)
       openedDate: formatHebrewDateTime(),
+      updatedAt: newToken,
     };
     addLog(
       newJob.customerId,
@@ -1352,33 +1392,6 @@ export function useJobs() {
     return newJob;
   };
 
-  const addCustomer = (data: {
-    name: string;
-    phone: string;
-    address: string;
-    city: string;
-    email: string;
-    product: string;
-    lat?: number;
-    lng?: number;
-    placeId?: string;
-    filterReplacementMonth?: number;
-  }) => {
-    const newCustomer: Customer = {
-      ...data,
-      id: `c${Date.now()}`,
-      filterReplacementMonth:
-        data.filterReplacementMonth || new Date().getMonth() + 1,
-    };
-    setCustomersList((prev) => [...prev, newCustomer]);
-    // Persist to the customers table (backup + going-forward). Realtime folds in the
-    // db-cust- row; the import_key upsert keeps this idempotent with addJob's backup.
-    upsertCustomerByImportKey(newCustomer).catch((e) =>
-      console.error("Failed to persist new customer:", e),
-    );
-    return newCustomer;
-  };
-
   const updateCustomer = useCallback(
     (customerId: string, data: Partial<Customer>) => {
       const nextData = shouldResetStoredCoords(data)
@@ -1390,40 +1403,22 @@ export function useJobs() {
       );
       addLog(customerId, "עדכון פרטים", "פרטי הלקוח עודכנו");
 
-      // Persist the edit. db-cust- customers update their row directly; in-memory
-      // (CSV/ICS) or job-derived customers resolve to their real card first and update
-      // that — falling straight to the import_key upsert would mint a duplicate row
-      // whenever the card was created in-app (import_key NULL never conflicts).
+      // Persist the edit. db-cust- customers update their row directly. Any other
+      // (job-derived, calendar, CSV) customer updates its card only when exactly one
+      // card has its phone and name, inserts one when nothing matches, and otherwise
+      // writes no card: this path cannot ask the admin (BUG_FIX_BRIEF Problem 2 step 1).
       const uuid = customerDbId(customerId);
-      if (uuid) {
-        updateCustomerRow(uuid, nextData).catch((e) =>
+      const existing = uuid ? undefined : customersList.find((c) => c.id === customerId);
+      const decision = existing ? decideCard(existing, customersList) : undefined;
+      const cardUuid = uuid ?? (decision?.kind === "reuse" ? customerDbId(decision.card.id) : null);
+      if (cardUuid) {
+        updateCustomerRow(cardUuid, nextData).catch((e) =>
           console.error("Failed to update customer:", e),
         );
-      } else {
-        const existing = customersList.find((c) => c.id === customerId);
-        if (existing) {
-          // Only malfunction/installation-derived customers resolve to a card here. They
-          // carry the real customer's own name and phone off the job row, so the match is
-          // trustworthy. An ics-c* customer does NOT: its name comes from a calendar
-          // summary and its phone from free text, so resolving it could write the edit
-          // onto some other real customer's card. Those keep the old upsert-by-name path.
-          const jobDerived =
-            isMalfunctionCustomer(existing.id) ||
-            isInstallationCustomer(existing.id);
-          const card = jobDerived
-            ? resolveCustomerCard(existing, customersList)
-            : null;
-          const cardUuid = card ? customerDbId(card.id) : null;
-          if (cardUuid) {
-            updateCustomerRow(cardUuid, nextData).catch((e) =>
-              console.error("Failed to update customer:", e),
-            );
-          } else {
-            upsertCustomerByImportKey({ ...existing, ...nextData }).catch((e) =>
-              console.error("Failed to back up customer:", e),
-            );
-          }
-        }
+      } else if (existing && decision?.kind === "insert") {
+        insertCustomer({ ...existing, ...nextData }).catch((e) =>
+          console.error("Failed to back up customer:", e),
+        );
       }
     },
     [addLog, customersList],
@@ -1540,15 +1535,12 @@ export function useJobs() {
     arrivalConfirmations,
     confirmArrival,
     unconfirmArrival,
-    completeJob,
     markJobCompletion,
     resetDayCompletions,
     closeJob,
     returnJob,
     archiveJob,
-    completeFilterJob,
     addJob,
-    addCustomer,
     updateCustomer,
     updateJob,
     assignJob,
@@ -1558,7 +1550,7 @@ export function useJobs() {
     getUnassignedJobs,
     getJobsByArea,
     getJobsByTechnician,
-    fetchCustomerLogs,
+    fetchCustomerLogs: fetchLinkedCustomerLogs,
     addLog,
     distributeServiceTracks,
     recalcNextServiceDate,

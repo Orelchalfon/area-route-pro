@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
-  jobRowMatchesCustomer,
   phoneKey,
   phoneVariants,
+  decideCard,
   resolveCustomerCard,
+  uniqueNameIndex,
 } from './customerCardMatch';
 import type { Customer } from '@/types';
 
@@ -29,25 +30,25 @@ describe('resolveCustomerCard', () => {
     expect(resolveCustomerCard(card, [card])).toBe(card);
   });
 
-  // A malfunction/installation "customer" is synthesized from the job row and points at
-  // nothing — but it carries the real customer name, which is the customers table's key.
-  it('matches a job-derived customer to its card by name', () => {
+  // A name alone is not an identity: two different people can share one
+  // (BUG_FIX_BRIEF Problem 2 step 2). The admin decides instead.
+  it('never matches a job-derived customer by name alone', () => {
     const derived = customer({ id: 'db-malf-cust-abc', name: 'ישראל ישראלי' });
+    expect(resolveCustomerCard(derived, [card])).toBeNull();
+  });
+
+  it('matches on phone and name, ignoring case and extra whitespace in the name', () => {
+    const derived = customer({ id: 'db-inst-cust-abc', name: '  ישראל   ישראלי ', phone: '0521234567' });
     expect(resolveCustomerCard(derived, [card])).toBe(card);
   });
 
-  it('ignores case and extra whitespace when matching by name', () => {
-    const derived = customer({ id: 'db-inst-cust-abc', name: '  ישראל   ישראלי ' });
-    expect(resolveCustomerCard(derived, [card])).toBe(card);
-  });
-
-  it('falls back to the phone when the name does not match', () => {
+  it('never matches on phone alone when the name differs', () => {
     const derived = customer({
       id: 'db-malf-cust-abc',
       name: 'ישראל י.',
       phone: '0521234567',
     });
-    expect(resolveCustomerCard(derived, [card])).toBe(card);
+    expect(resolveCustomerCard(derived, [card])).toBeNull();
   });
 
   // Calendar-derived ongoing rows put the task description in `name`, so matching on it
@@ -109,23 +110,20 @@ describe('resolveCustomerCard — duplicate-customer regression', () => {
     expect(resolveCustomerCard(fromFollowUp, [inAppCard])).toBe(inAppCard);
   });
 
-  it('still matches when only the phone survives the job row', () => {
+  // Word order changed, so the name differs: same phone, different name is a question
+  // for the admin, not a match.
+  it('does not match a word-swapped name on phone alone', () => {
     const fromFollowUp = customer({
       id: 'db-inst-cust-abc',
       name: 'ספר מיכאל',
       phone: '054-227-8205',
     });
-    expect(resolveCustomerCard(fromFollowUp, [inAppCard])).toBe(inAppCard);
+    expect(resolveCustomerCard(fromFollowUp, [inAppCard])).toBeNull();
   });
 
-  // useJobs.updateCustomer deliberately runs this ONLY for db-malf-cust-* / db-inst-cust-*
-  // ids. An ics-c* customer's name is a calendar summary and its phone is free text, so
-  // resolving one could write the edit onto a different real customer's card — the hook
-  // gates on the prefix rather than relying on resolveCustomerCard to refuse. This test
-  // documents that resolveCustomerCard itself does NOT refuse, which is why the gate exists.
-  it('does match an ics customer by name — hence the caller-side prefix gate', () => {
+  it('does not match an ics customer by name alone', () => {
     const ics = customer({ id: 'ics-c5', name: 'מיכאל ספר' });
-    expect(resolveCustomerCard(ics, [inAppCard])).toBe(inAppCard);
+    expect(resolveCustomerCard(ics, [inAppCard])).toBeNull();
   });
 
   // The other half of the contract: a genuinely new customer must NOT resolve, or the
@@ -170,41 +168,67 @@ describe('phoneVariants', () => {
   });
 });
 
-describe('jobRowMatchesCustomer', () => {
-  const target = { name: 'יאיר כהן', phone: '054-465-3216' };
+describe('decideCard (BUG_FIX_BRIEF Problem 2 step 1)', () => {
+  const other = customer({ id: 'db-cust-2', name: 'שרה ישראלי', phone: '052-123-4567' });
+  const namesake = customer({ id: 'db-cust-3', name: 'ישראל ישראלי', phone: '0509999999' });
+  const derived = (over: Partial<Customer>) => customer({ id: 'db-malf-cust-x', ...over });
 
-  it('matches on phone across differing spellings', () => {
-    expect(
-      jobRowMatchesCustomer({ customer_name: 'י. כהן', phone: '0544653216' }, target),
-    ).toBe(true);
+  it('reuses the one card with the same phone and name', () => {
+    expect(decideCard(derived({ phone: '0521234567' }), [card, namesake])).toEqual({ kind: 'reuse', card });
   });
 
-  it('rejects a same-name row with a different phone', () => {
-    // Namesakes are common; the phone has to win when both sides have one.
-    expect(
-      jobRowMatchesCustomer({ customer_name: 'יאיר כהן', phone: '052-000-0000' }, target),
-    ).toBe(false);
+  it('asks when the phone matches a card with another name (spouse, parent)', () => {
+    expect(decideCard(derived({ name: 'רחל כהן', phone: '0521234567' }), [card])).toEqual({
+      kind: 'ask', reason: 'samePhone', cards: [card],
+    });
   });
 
-  it('falls back to the name only when the row has no usable phone', () => {
-    expect(jobRowMatchesCustomer({ customer_name: 'יאיר כהן', phone: null }, target)).toBe(true);
-    expect(jobRowMatchesCustomer({ customer_name: 'דנה לוי', phone: null }, target)).toBe(false);
+  it('asks, never picks, when several cards share the phone', () => {
+    const d = decideCard(derived({ name: 'רחל כהן', phone: '0521234567' }), [card, other]);
+    expect(d).toEqual({ kind: 'ask', reason: 'samePhone', cards: [card, other] });
   });
 
-  it('normalises whitespace and case in the name fallback', () => {
-    expect(jobRowMatchesCustomer({ customer_name: '  יאיר   כהן ', phone: '' }, target)).toBe(true);
+  it('asks when the name matches a card with another or no phone', () => {
+    expect(decideCard(derived({ phone: '0501111111' }), [namesake])).toEqual({
+      kind: 'ask', reason: 'sameName', cards: [namesake],
+    });
+    expect(decideCard(derived({ phone: '' }), [card])).toEqual({
+      kind: 'ask', reason: 'sameName', cards: [card],
+    });
   });
 
-  it('does not match when neither key is usable', () => {
-    expect(jobRowMatchesCustomer({ customer_name: '', phone: '' }, target)).toBe(false);
+  it('inserts a new card when nothing matches', () => {
+    expect(decideCard(derived({ name: 'לקוח חדש', phone: '0507777777' }), [card])).toEqual({ kind: 'insert' });
   });
 
-  it('falls back to the name when the CUSTOMER has no phone on file', () => {
-    expect(
-      jobRowMatchesCustomer(
-        { customer_name: 'יאיר כהן', phone: '0544653216' },
-        { name: 'יאיר כהן', phone: '' },
-      ),
-    ).toBe(true);
+  it('a phone under 7 digits is no identity', () => {
+    const short = customer({ id: 'db-cust-9', name: 'מישהו', phone: '1234' });
+    expect(decideCard(derived({ name: 'לקוח חדש', phone: '1234' }), [short])).toEqual({ kind: 'insert' });
+  });
+
+  it('writes no card for a customer with neither name nor phone', () => {
+    expect(decideCard(derived({ name: ' ', phone: '' }), [card])).toEqual({ kind: 'none' });
+  });
+
+  it('db-ongoing-cust: a unique phone reuses, anything else writes no card', () => {
+    const ongoing = (phone: string) => customer({ id: 'db-ongoing-cust-1', name: 'ביקור שירות', phone });
+    expect(decideCard(ongoing('0521234567'), [card])).toEqual({ kind: 'reuse', card });
+    expect(decideCard(ongoing('0521234567'), [card, other])).toEqual({ kind: 'none' });
+    expect(decideCard(ongoing(''), [card])).toEqual({ kind: 'none' });
+  });
+});
+
+describe('uniqueNameIndex (calendar merge, BUG_FIX_BRIEF Problem 2 step 3)', () => {
+  const a = { id: 'a', name: 'דנה לוי' };
+  const b = { id: 'b', name: 'דנה לוי אברהם' };
+  it('matches the exact normalised name only, never a substring', () => {
+    const index = uniqueNameIndex([a, b]);
+    expect(index.get('  דנה   לוי ')).toBe(a);
+    expect(index.get('לוי')).toBeUndefined();
+  });
+  it('a name two people share matches neither, but still counts as existing', () => {
+    const index = uniqueNameIndex([a, { id: 'c', name: 'דנה לוי' }]);
+    expect(index.get('דנה לוי')).toBeUndefined();
+    expect(index.has('דנה לוי')).toBe(true);
   });
 });

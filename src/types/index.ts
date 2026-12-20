@@ -100,6 +100,13 @@ export interface Job {
   // Hebrew display stamp for when the request was opened (date only). Kept
   // separate from createdAt, which stays ISO (YYYY-MM-DD) for filter-cycle logic.
   openedDate?: string;
+  // The row's updated_at exactly as PostgREST returned it: the version token for
+  // conditional writes (src/lib/conditionalWrite.ts). Never parse it into a Date —
+  // that drops the microseconds and the match fails. Absent on filter-… jobs.
+  updatedAt?: string;
+  // filter-… jobs only: this copy came from a loaded scheduled_filter_services row, so a
+  // save updates that row instead of inserting (src/lib/filterServiceWrite.ts).
+  hasRow?: boolean;
 }
 
 export const JOB_TYPE_CONFIG: Record<JobType, { label: string; duration: number; priority: JobPriority; icon: string; color: string }> = {

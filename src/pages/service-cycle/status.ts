@@ -24,21 +24,24 @@ type StatusSource = {
   status_label?: string | null;
 };
 
+export const NOT_REPORTED_LABEL = "טרם דווח";
+const NOT_REPORTED_PILL = "bg-muted border-border text-muted-foreground";
+
 // בוצע = green, צריך לחזור = amber, לא בוצע = red — matching the completion colors
 // used on the monthly board.
 export const statusClass = (s: StatusSource) => {
   if (s.completion_status) return COMPLETION_STATUS_CONFIG[s.completion_status].pill;
-  return s.is_done
-    ? COMPLETION_STATUS_CONFIG.done.pill
-    : COMPLETION_STATUS_CONFIG.not_done.pill;
+  return s.is_done ? COMPLETION_STATUS_CONFIG.done.pill : NOT_REPORTED_PILL;
 };
 
 export const statusText = (s: StatusSource) => {
   if (s.completion_status) return COMPLETION_STATUS_CONFIG[s.completion_status].label;
-  return (
-    s.status_label ||
-    (s.is_done ? COMPLETION_STATUS_CONFIG.done.label : COMPLETION_STATUS_CONFIG.not_done.label)
-  );
+  if (s.is_done) return s.status_label || COMPLETION_STATUS_CONFIG.done.label;
+  // The calendar sync stamped "לא בוצע" on every not-done row, even future/unassigned
+  // ones, so without a technician report it only means "not reported yet".
+  return s.status_label && s.status_label !== COMPLETION_STATUS_CONFIG.not_done.label
+    ? s.status_label
+    : NOT_REPORTED_LABEL;
 };
 
 // True when the row counts as completed for summaries (technician-done or calendar-done).

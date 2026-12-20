@@ -118,7 +118,8 @@ function malfToJobAndCustomer(row: MalfRow): { job: Job; customer: Customer } {
     city: row.city || '',
     email: '',
     product: '',
-    filterReplacementMonth: 1,
+    // A customer built from a request row has no filter cycle of its own (0 = none).
+    filterReplacementMonth: 0,
   };
   const job: Job = {
     id: makeMalfunctionJobId(row.id),
@@ -136,6 +137,7 @@ function malfToJobAndCustomer(row: MalfRow): { job: Job; customer: Customer } {
     completionStatus: mapCompletionStatus(row.completion_status),
     completionNotes: row.completion_notes || undefined,
     createdAt: (row.malfunction_date || row.created_at).slice(0, 10),
+    updatedAt: row.updated_at,
   };
   return { job, customer };
 }
@@ -149,7 +151,8 @@ export function instToJobAndCustomer(row: InstRow): { job: Job; customer: Custom
     city: row.city || '',
     email: '',
     product: row.product_type || '',
-    filterReplacementMonth: 1,
+    // A customer built from a request row has no filter cycle of its own (0 = none).
+    filterReplacementMonth: 0,
   };
   const job: Job = {
     id: makeInstallationJobId(row.id),
@@ -167,6 +170,7 @@ export function instToJobAndCustomer(row: InstRow): { job: Job; customer: Custom
     createdAt: (row.installation_date || row.created_at).slice(0, 10),
     scheduledDate: row.scheduled_date || undefined,
     scheduledTime: row.scheduled_time || undefined,
+    updatedAt: row.updated_at,
   };
   return { job, customer };
 }

@@ -1,3 +1,4 @@
+import { changedFields } from '@/lib/changedFields';
 import { AddressAutocomplete } from '@/components/AddressAutocomplete';
 import { Button } from '@/components/ui/button';
 import {
@@ -152,7 +153,15 @@ export function JobEditDialog({
         }
       }
 
-      updateJob(job.id, jobData);
+      // `job` re-seeds the form whenever it changes, so it is what the form was filled from.
+      const changed = changedFields(jobData, {
+        location: (job.location || '').trim(),
+        city: (job.city || '').trim(),
+        phone: (job.phone || customer?.phone || '').trim(),
+        priority: job.priority,
+        estimatedDuration: job.estimatedDuration,
+      });
+      if (Object.keys(changed).length > 0) updateJob(job.id, changed, job.updatedAt ?? null);
       onOpenChange(false);
     } finally {
       setIsSaving(false);

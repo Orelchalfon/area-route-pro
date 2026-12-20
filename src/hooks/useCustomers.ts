@@ -70,9 +70,8 @@ export function rowToCustomer(row: CustomerRow): Customer {
   };
 }
 
-// A stable natural key derived from the customer name, used so one-time imports and
-// app-side upserts of CSV/ICS customers stay idempotent (the customers table has a
-// UNIQUE import_key).
+// The single name normaliser, for comparing names. The app never writes it to
+// import_key (BUG_FIX_BRIEF Problem 2 step 1): a name is not an identity.
 export function customerImportKey(name: string): string {
   return `name:${name.trim().toLowerCase().replace(/\s+/g, ' ')}`;
 }
@@ -129,24 +128,6 @@ export async function updateCustomerRow(uuid: string, patch: Partial<Customer>):
     .update({ ...customerToRow(patch), source: 'app' })
     .eq('id', uuid);
   if (error) throw error;
-}
-
-// Upsert a customer keyed on import_key (used for in-memory CSV/ICS customers that
-// don't yet have a DB row). Returns the saved Customer with its db-cust- id.
-export async function upsertCustomerByImportKey(
-  data: Partial<Customer> & { name: string },
-): Promise<Customer> {
-  const importKey = customerImportKey(data.name);
-  const { data: row, error } = await supabase
-    .from('customers')
-    .upsert(
-      { ...customerToRow(data), name: data.name, import_key: importKey, source: 'app' },
-      { onConflict: 'import_key' },
-    )
-    .select(CUSTOMER_COLUMNS)
-    .single();
-  if (error) throw error;
-  return rowToCustomer(row as CustomerRow);
 }
 
 export function useCustomers() {

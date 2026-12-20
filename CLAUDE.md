@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-**Tal Hermon** (טל חרמון) — a Hebrew, fully RTL field-service management web app for a water-treatment company (filters, installations, malfunctions). Users: an admin who plans days and approves schedules, two field technicians (שילה, נריה) based in אבני חפץ, and customers who confirm appointment times via a public page. Work rules baked into scheduling logic: working days are Sunday–Thursday (no Friday/Saturday), hours 09:00–17:00, service areas around אבני חפץ.
+**Tal Hermon** (טל חרמון) — a Hebrew, fully RTL field-service management web app for a water-treatment company (filters, installations, malfunctions). Users: an admin who plans days and approves schedules, two field technicians (דוד, נריה) based in אבני חפץ, and customers who confirm appointment times via a public page. Work rules baked into scheduling logic: working days are Sunday–Thursday (no Friday/Saturday), hours 09:00–17:00, service areas around אבני חפץ.
 
 ## Start of every session: read `sessions/`
 
@@ -53,13 +53,13 @@ A job's ID prefix determines how/where it persists. This is the contract the syn
 
 - `db-malf-{uuid}` → a row in the Supabase `malfunctions` table
 - `db-inst-{uuid}` → a row in the Supabase `installations` table
-- `db-ongoing-{uuid}` → a row in the Supabase `ongoing_services` table created as a `שירות שוטף` request (it carries a `customer_id`; calendar-derived/follow-up `ongoing_services` rows have none and are NOT turned into jobs).
+- `db-ongoing-{uuid}` → a row in the Supabase `ongoing_services` table created as a `שירות שוטף` request (it carries a `customer_id`; calendar-derived/follow-up `ongoing_services` rows have none and are NOT turned into jobs; calendar rows linked to a card later carry `source: 'calendar'` and stay history unless scheduled).
 - `filter-{year}-{month}-{customerId}` → **synthetic** filter-replacement job (no DB row). Deterministic ID prevents duplicates. Scheduling persists to the `scheduled_filter_services` table keyed by `job_key` (= the synthetic ID).
 - `db-*-cust-{id}` / `db-cust-{id}` → customer records derived from DB rows
 
 `src/lib/dbJobSync.ts` (`getDbJobRef`, `buildDbJobUpdatePatch`, `buildMalfunctionInsert`/`buildInstallationInsert`/`buildOngoingServiceInsert`) maps an ID back to its table and builds the update/insert patch. When editing scheduling/persistence, respect these prefixes — `persistDbJob` no-ops for synthetic jobs, which instead go through `persistFilterServiceRow`.
 
-**Creating a request ("פניה חדשה"):** `addJob` (`useJobs.ts`) INSERTs into the matching table (malfunction→`malfunctions`, installation→`installations`, filter_replacement→`ongoing_services`) with `status:'draft'` and **no technician/date by default**, so it lands in the "ממתינים לשיבוץ" pool (`JobCategoryPage`) and stays OFF the monthly board until the manager schedules it. Customers are persisted too: `addCustomer`/`updateCustomer` write through to the `customers` table (helpers `insertCustomer`/`updateCustomerRow`/`upsertCustomerByImportKey` in `useCustomers.ts`, idempotent on `import_key`). One-time CSV/ICS backfill: `scripts/backfill_customers.mjs`.
+**Creating a request ("פניה חדשה"):** `addJob` (`useJobs.ts`) INSERTs into the matching table (malfunction→`malfunctions`, installation→`installations`, filter_replacement→`ongoing_services`) with `status:'draft'` and **no technician/date by default**, so it lands in the "ממתינים לשיבוץ" pool (`JobCategoryPage`) and stays OFF the monthly board until the manager schedules it. Customers are persisted too: `updateCustomer` and the request flow write through to the `customers` table (helpers `insertCustomer`/`updateCustomerRow` in `useCustomers.ts`). A card is reused only on a unique phone + name match (`decideCard` in `src/lib/customerCardMatch.ts`); the app never reads or writes `import_key` as identity and never upserts by name. One-time CSV/ICS backfill: `scripts/backfill_customers.mjs`.
 
 ### Routing & access control (`src/App.tsx`)
 Two-layer provider nesting: `AuthProvider` wraps everything; `JobsProvider` sits **inside** auth (only authenticated users load jobs). Public routes with no app shell: `/login` and `/confirm` (the customer confirmation page — does **not** touch the database). Everything else is behind `RequireAuth` + `AppLayout`; admin-only pages (`/malfunctions`, `/installations`, `/service`, `/work-schedule`, `/customers`, `/users`) are additionally wrapped in `RequireAdmin`. Heavy routes (maps, drag-drop, calendars, charts) are `lazy()`-loaded to keep the mobile bundle small — keep new heavy pages lazy.

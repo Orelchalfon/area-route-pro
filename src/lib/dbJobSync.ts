@@ -92,6 +92,8 @@ export type NewJobInsertInput = {
 
 export function buildMalfunctionInsert(input: NewJobInsertInput): TablesInsert<'malfunctions'> {
   return {
+    // uuid column: the raw card uuid, never a derived id (a non-uuid fails the insert).
+    customer_id: input.customerId ? parseDbCustomerId(input.customerId) : null,
     customer_name: input.customerName,
     phone: input.phone ?? null,
     city: input.city ?? null,
@@ -109,6 +111,8 @@ export function buildMalfunctionInsert(input: NewJobInsertInput): TablesInsert<'
 
 export function buildInstallationInsert(input: NewJobInsertInput): TablesInsert<'installations'> {
   return {
+    // uuid column: the raw card uuid, never a derived id (a non-uuid fails the insert).
+    customer_id: input.customerId ? parseDbCustomerId(input.customerId) : null,
     customer_name: input.customerName,
     phone: input.phone ?? null,
     city: input.city ?? null,

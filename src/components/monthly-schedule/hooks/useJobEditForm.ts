@@ -1,4 +1,5 @@
 import { useJobsContext } from "@/contexts/JobsContext";
+import { changedFields } from "@/lib/changedFields";
 import { useGoogleMapsKey } from "@/hooks/useGoogleMapsKey";
 import { geocodeAddress } from "@/lib/geocodeAddress";
 import { isOngoingCustomer } from "@/lib/idConventions";
@@ -144,7 +145,16 @@ export function useJobEditForm(setOrderedJobs: Dispatch<SetStateAction<Job[]>>) 
           nextJobData.lng = customerUpdate.lng;
         }
 
-        updateJob(job.id, nextJobData);
+        // The dialog's copy, not `jobs`: a token read after realtime refreshed `jobs`
+        // would let this stale form overwrite another admin's change.
+        const changed = changedFields(nextJobData, {
+          location: job.location || "",
+          city: job.city || "",
+          phone: job.phone || "",
+          estimatedDuration: job.estimatedDuration,
+        });
+        if (Object.keys(changed).length > 0)
+          updateJob(job.id, changed, job.updatedAt ?? null);
         // The local list holds Jobs, whose `notes` is the joined display string — re-join
         // rather than storing the half, or the card text would flip on save and flip back
         // on the next refetch.

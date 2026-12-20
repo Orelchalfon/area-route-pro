@@ -1,3 +1,4 @@
+import { changedFields } from '@/lib/changedFields';
 import { useState } from 'react';
 import { Job, JOB_TYPE_CONFIG, Customer } from '@/types';
 import { Button } from '@/components/ui/button';
@@ -31,7 +32,7 @@ interface EditableRouteStopProps {
   isEditing: boolean;
   onStartEdit: () => void;
   onCancelEdit: () => void;
-  onSave: (jobId: string, customerId: string, jobData: Partial<Pick<Job, 'location' | 'city' | 'notes' | 'estimatedDuration'>>, customerData: Partial<Customer>) => void;
+  onSave: (jobId: string, customerId: string, jobData: Partial<Pick<Job, 'location' | 'city' | 'notes' | 'estimatedDuration'>>, customerData: Partial<Customer>, token: string | null) => void;
   dragHandleProps?: DraggableProvidedDragHandleProps | null;
   isDragging?: boolean;
   showTime?: boolean;
@@ -53,6 +54,10 @@ export function EditableRouteStop({
   });
   const [pendingCoords, setPendingCoords] = useState<{ lat: number; lng: number; placeId?: string } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  // The token and values when the form was filled: `job` is the live prop and may be newer
+  // by save time, and only fields changed since then are sent.
+  const [token] = useState(job.updatedAt ?? null);
+  const [filled] = useState(form);
 
   const handlePlaceSelect = (place: { address: string; city: string; lat: number; lng: number; placeId: string }) => {
     setForm(f => ({ ...f, location: place.address, city: place.city }));
@@ -69,12 +74,8 @@ export function EditableRouteStop({
       form.city.trim() !== currentCity
     );
 
-    const jobData: Partial<Pick<Job, 'location' | 'city' | 'notes' | 'estimatedDuration'>> = {
-      location: form.location,
-      city: form.city,
-      notes: form.notes,
-      estimatedDuration: form.estimatedDuration,
-    };
+    const jobData: Partial<Pick<Job, 'location' | 'city' | 'notes' | 'estimatedDuration'>> =
+      changedFields(form, filled);
 
     const customerData: Partial<Customer> = {
       address: form.location,
@@ -105,7 +106,7 @@ export function EditableRouteStop({
         }
       }
 
-      onSave(job.id, customer.id, jobData, customerData);
+      onSave(job.id, customer.id, jobData, customerData, token);
     } finally {
       setIsSaving(false);
     }

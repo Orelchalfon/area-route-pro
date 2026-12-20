@@ -79,14 +79,14 @@ describe('buildCustomerVisits', () => {
     expect(out).toHaveLength(1);
   });
 
-  it('drops a same-name row whose phone belongs to someone else', () => {
-    // Two people share a name often enough that the phone has to win.
+  it('a same-name row with another phone is only a possible visit', () => {
+    // Two people share a name often enough that it never confirms a visit on its own.
     const out = buildCustomerVisits(
       rows({ malfunctions: [malf({ id: 'a', phone: '052-000-0000' })] }),
       CUSTOMER,
       null,
     );
-    expect(out).toEqual([]);
+    expect(out.map((v) => v.possible)).toEqual([true]);
   });
 
   it('trusts a customer_id match regardless of the row phone', () => {
@@ -98,21 +98,22 @@ describe('buildCustomerVisits', () => {
     expect(out).toHaveLength(1);
   });
 
-  it('does not phone-filter ongoing rows (calendar rows carry no phone)', () => {
+  it("a derived customer's own source row is its visit, whatever the row carries", () => {
     const out = buildCustomerVisits(
       rows({
         ongoing: [
           { id: 'o1', task_description: 'ביקור שירות', service_date: '2026-03-02', phone: null },
         ],
       }),
-      CUSTOMER,
-      UUID,
+      { ...CUSTOMER, id: 'db-ongoing-cust-o1' },
+      null,
     );
     expect(out).toHaveLength(1);
+    expect(out[0].possible).toBeUndefined();
     expect(out[0].description).toBe('ביקור שירות');
   });
 
-  it('finds a service visit with no customer_id by its phone or exact name', () => {
+  it('a service row with only the phone or only the name is a possible visit', () => {
     const out = buildCustomerVisits(
       rows({
         ongoing: [
@@ -123,20 +124,30 @@ describe('buildCustomerVisits', () => {
       CUSTOMER,
       null,
     );
-    expect(out.map((v) => v.jobKey).sort()).toEqual(['db-ongoing-o1', 'db-ongoing-o2']);
+    expect(out.map((v) => [v.jobKey, v.possible])).toEqual([
+      ['db-ongoing-o2', true],
+      ['db-ongoing-o1', true],
+    ]);
   });
 
-  it('drops a service row that belongs to someone else with the same name', () => {
+  it("a row linked to another card is not this customer's at all", () => {
     const out = buildCustomerVisits(
-      rows({
-        ongoing: [
-          { id: 'o1', task_description: 'שירות', service_date: '2026-03-02', phone: '052-000-0000', customer_name: CUSTOMER.name },
-        ],
-      }),
+      rows({ malfunctions: [malf({ id: 'a', customer_id: 'someone-else' })] }),
       CUSTOMER,
-      null,
+      UUID,
     );
     expect(out).toEqual([]);
+  });
+
+  it('name and phone matching two cards is only possible', () => {
+    const twin = { id: 'db-cust-twin', ...CUSTOMER };
+    const out = buildCustomerVisits(
+      rows({ malfunctions: [malf({ id: 'a' })] }),
+      { ...CUSTOMER, id: `db-cust-${UUID}` },
+      UUID,
+      [{ id: `db-cust-${UUID}`, ...CUSTOMER }, twin],
+    );
+    expect(out[0].possible).toBe(true);
   });
 
   it('uses job_key as the board id for filter services', () => {

@@ -20,6 +20,7 @@ import { ongoingCustomerName } from "@/hooks/useOngoingServices";
 import { approvedDayKey } from "@/hooks/useApprovedDays";
 import { getSubArea } from "@/lib/areas";
 import { technicians } from "@/data/technicians";
+import { pruneFilterSnapshots } from "./monthly-schedule/filterSnapshots";
 import {
   isOngoingJob,
   makeDbCustomerId,
@@ -58,7 +59,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { DAY_HEADERS, MONTH_NAMES } from "./monthly-schedule/constants";
 import { arrivalStateFor } from "@/hooks/useArrivalConfirmations";
@@ -98,7 +99,8 @@ interface MonthlyScheduleBoardProps {
       scheduledTime: string;
     }[],
     jobObjects?: Job[],
-  ) => void;
+    options?: { protect?: boolean },
+  ) => Promise<string[]>;
   onStatusChange: (jobId: string, status: string) => void;
   onAssignJob: (
     jobId: string,
@@ -218,22 +220,13 @@ export function MonthlyScheduleBoard({
     return set;
   }, [lockedDayKeys, selectedTechId]);
 
-  // Persist the day's stop order. `jobIds` arrives already in route order from the
-  // approval dialog — position is the whole payload here, since order is encoded as the
-  // clock times this writes (10:00 + cumulative duration).
-  const handleSaveRouteOrder = (jobIds: string[], dateStr: string) => {
-    const filterDayJobs = getFilterDayJobs(dateStr);
-    const manualDayJobs = getManualDayJobs(dateStr);
-    const allDayJobs = [...filterDayJobs, ...manualDayJobs];
-
-    const allJobs = jobIds
-      .map((id) => {
-        return allDayJobs.find((j) => j.id === id);
-      })
-      .filter(Boolean) as Job[];
-
+  // Persist the day's stop order. The approval dialog hands over its own copies, already
+  // in route order — position is the whole payload, since order is encoded as the clock
+  // times this writes (10:00 + cumulative duration). Protected: each row is written only
+  // if it has not changed since the dialog loaded it. Resolves to the unsaved job ids.
+  const handleSaveRouteOrder = (orderedDayJobs: Job[], dateStr: string) => {
     let currentMinutes = DAY_START_MINUTES;
-    const assignments = allJobs.map((job) => {
+    const assignments = orderedDayJobs.map((job) => {
       const scheduledTime = minutesToTime(currentMinutes);
       currentMinutes += job.estimatedDuration;
       return {
@@ -244,15 +237,17 @@ export function MonthlyScheduleBoard({
       };
     });
 
-    onApproveDaySchedule(assignments, allJobs);
+    return onApproveDaySchedule(assignments, orderedDayJobs, { protect: true });
   };
 
   // First approval: save the order, then mark the day approved so the technician can
-  // see it. Re-saving an approved day goes through handleSaveRouteOrder alone — calling
-  // approveDay again would re-upsert the row and risk resetting its `locked` flag.
-  const handleApproveDay = (jobIds: string[], dateStr: string) => {
-    handleSaveRouteOrder(jobIds, dateStr);
-    approveDay(selectedTechId, dateStr);
+  // see it — but only if every stop was saved. Re-saving an approved day goes through
+  // handleSaveRouteOrder alone — calling approveDay again would re-upsert the row and
+  // risk resetting its `locked` flag.
+  const handleApproveDay = async (orderedDayJobs: Job[], dateStr: string) => {
+    const unsaved = await handleSaveRouteOrder(orderedDayJobs, dateStr);
+    if (unsaved.length === 0) approveDay(selectedTechId, dateStr);
+    return unsaved;
   };
 
   const handleUnapproveDay = (dateStr: string, resetCompletions: boolean) => {
@@ -327,7 +322,7 @@ export function MonthlyScheduleBoard({
 
   // Auto-generated filter jobs for this month, merged with global state + redistributed overdue jobs
   const filterJobs = useMemo(() => {
-    const generated = generateFilterJobs(month, year, eligibleForFilterJobs);
+    const generated = generateFilterJobs(month, year, eligibleForFilterJobs, jobs);
     const jobMap = new Map(jobs.map((j) => [j.id, j]));
     const generatedIds = new Set(generated.map((g) => g.id));
     const generatedCustomerIds = new Set(generated.map((g) => g.customerId));
@@ -341,6 +336,7 @@ export function MonthlyScheduleBoard({
           status: globalJob.status,
           completionStatus: globalJob.completionStatus,
           completionNotes: globalJob.completionNotes,
+          hasRow: globalJob.hasRow,
         };
       }
       return gj;
@@ -380,7 +376,7 @@ export function MonthlyScheduleBoard({
 
       monthsInRange.forEach((key) => {
         const [y, m] = key.split("-").map(Number);
-        const generated = generateFilterJobs(m, y, eligibleForFilterJobs);
+        const generated = generateFilterJobs(m, y, eligibleForFilterJobs, jobs);
         generated.forEach((gj) => {
           if (seenCustomerIds.has(gj.customerId)) return;
           seenCustomerIds.add(gj.customerId);
@@ -391,6 +387,7 @@ export function MonthlyScheduleBoard({
               status: globalJob.status,
               completionStatus: globalJob.completionStatus,
               completionNotes: globalJob.completionNotes,
+              hasRow: globalJob.hasRow,
             });
           } else {
             allRangeJobs.push(gj);
@@ -405,6 +402,14 @@ export function MonthlyScheduleBoard({
   const [extraFilterAssignments, setExtraFilterAssignments] = useState<
     Map<string, Job[]>
   >(new Map());
+  // Session-local snapshots go stale (BUG_FIX_BRIEF Problem 1 steps 6 and 8). Once a
+  // filter-… job's row is fetched, getFilterDayJobs' global branch serves the live copy;
+  // once it is gone from `jobs` (archived, deleted, or lost a scheduling conflict), the
+  // snapshot must not keep it on this day. db-ongoing-* entries are left alone: they
+  // reach `jobs` only after the ongoing_services refetch.
+  useEffect(() => {
+    setExtraFilterAssignments((prev) => pruneFilterSnapshots(prev, jobs));
+  }, [jobs]);
   const [dayAreaOverrides, setDayAreaOverrides] = useState<
     Map<string, string[]>
   >(new Map());
@@ -459,7 +464,7 @@ export function MonthlyScheduleBoard({
 
   // The counterpart pool: open work that IS already on someone's board. The picker
   // lists these as read-only rows so a manager planning one technician's day learns
-  // that a call is already taken ("משובץ: שילה · 12.8") instead of not finding it at
+  // that a call is already taken ("משובץ: דוד · 12.8") instead of not finding it at
   // all. All job types — the picker splits them into its tabs itself.
   const assignedJobs = useMemo(
     () =>
@@ -508,6 +513,8 @@ export function MonthlyScheduleBoard({
         city: s.location,
         notes: s.task_description,
         createdAt: s.service_date.slice(0, 10),
+        // The picker's edit form saves through updateJob, which needs the row's token.
+        updatedAt: s.updated_at,
       }));
   }, [ongoingServices]);
 

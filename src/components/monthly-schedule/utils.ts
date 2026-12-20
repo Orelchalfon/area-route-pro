@@ -33,9 +33,15 @@ export function generateFilterJobs(
   month: number,
   year: number,
   allCustomers: Customer[],
+  // Jobs already in state: a filter job scheduled before its customer's month changed
+  // (e.g. request-derived customers, once month 1 and now 0) keeps showing.
+  jobs: Job[] = [],
 ): Job[] {
+  const known = new Set(jobs.map((j) => j.id));
   const monthCustomers = allCustomers.filter(
-    (c) => c.filterReplacementMonth === month,
+    (c) =>
+      c.filterReplacementMonth === month ||
+      known.has(makeFilterJobId(year, month, c.id)),
   );
   return monthCustomers.map((customer) => ({
     id: makeFilterJobId(year, month, customer.id),

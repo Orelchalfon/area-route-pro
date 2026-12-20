@@ -15,46 +15,80 @@ export function phoneKey(phone: string | undefined | null): string {
 }
 
 /**
- * Find the real `customers` row behind a job's customer.
+ * Which customer card a job's customer is (BUG_FIX_BRIEF Problem 2 step 1). Never by name
+ * alone: two different people can share a name, and two people can share a phone.
  *
- * Malfunctions and installations have no `customer_id` column, so their "customer" is
- * synthesized from the job row itself (`db-malf-cust-*` / `db-inst-cust-*`) and points at
- * nothing. To offer "update the customer card too?" for those jobs we have to identify
- * the card ourselves:
- *
- *  - a real `db-cust-*` customer is already the card;
- *  - a job-derived one carries the true customer name, so it matches on
- *    `customerImportKey` — the same natural key the customers table is unique on;
- *  - `db-ongoing-cust-*` is the exception: its "name" is the task description of a
- *    calendar row, so matching by name would attach the edit to a nonsense card. Those
- *    only ever match on phone.
- *
- * Returns null when nothing matches — the caller then falls back to an upsert by name.
+ *  - reuse:  a real `db-cust-*` customer is its own card; otherwise exactly one card has
+ *            the same phone (at least 7 digits) AND the same normalised name.
+ *  - ask:    one or more cards share the phone but not the name (`samePhone`), or share
+ *            the name but not the phone (`sameName`). Only the admin can tell; a caller
+ *            that cannot ask writes no card.
+ *  - insert: nothing matches, so this is a new customer.
+ *  - none:   a `db-ongoing-cust-*` customer (its "name" is a task title) with no unique
+ *            phone, or a customer with neither a name nor a usable phone: write no card.
  */
+export type CardDecision =
+  | { kind: 'reuse'; card: Customer }
+  | { kind: 'ask'; reason: 'samePhone' | 'sameName'; cards: Customer[] }
+  | { kind: 'insert' }
+  | { kind: 'none' };
+
+export function decideCard(
+  jobCustomer: Pick<Customer, 'id' | 'name' | 'phone'>,
+  customersList: Customer[],
+): CardDecision {
+  if (isDbCustomer(jobCustomer.id)) {
+    const self = customersList.find((c) => c.id === jobCustomer.id);
+    return { kind: 'reuse', card: self ?? (jobCustomer as Customer) };
+  }
+
+  const phone = phoneKey(jobCustomer.phone);
+  const hasPhone = phone.length >= MIN_PHONE_KEY_LENGTH;
+
+  if (isOngoingCustomer(jobCustomer.id)) {
+    const card = hasPhone ? buildUniquePhoneCardIndex(customersList).get(phone) : undefined;
+    return card ? { kind: 'reuse', card } : { kind: 'none' };
+  }
+
+  const name = jobCustomer.name?.trim() ? customerImportKey(jobCustomer.name) : '';
+  if (!hasPhone && !name) return { kind: 'none' };
+
+  const cards = customersList.filter((c) => isDbCustomer(c.id));
+  const samePhone = hasPhone ? cards.filter((c) => phoneKey(c.phone) === phone) : [];
+  const both = name ? samePhone.filter((c) => customerImportKey(c.name || '') === name) : [];
+  if (both.length === 1) return { kind: 'reuse', card: both[0] };
+  if (samePhone.length > 0) return { kind: 'ask', reason: 'samePhone', cards: samePhone };
+
+  const sameName = name ? cards.filter((c) => customerImportKey(c.name || '') === name) : [];
+  if (sameName.length > 0) return { kind: 'ask', reason: 'sameName', cards: sameName };
+  return { kind: 'insert' };
+}
+
+/** The card behind a job's customer, only when there is no doubt (see decideCard). */
 export function resolveCustomerCard(
   jobCustomer: Customer | undefined,
   customersList: Customer[],
 ): Customer | null {
   if (!jobCustomer) return null;
-  if (isDbCustomer(jobCustomer.id)) return jobCustomer;
+  const decision = decideCard(jobCustomer, customersList);
+  return decision.kind === 'reuse' ? decision.card : null;
+}
 
-  const cards = customersList.filter((c) => isDbCustomer(c.id));
-
-  if (!isOngoingCustomer(jobCustomer.id)) {
-    const nameKey = customerImportKey(jobCustomer.name || '');
-    if (jobCustomer.name?.trim()) {
-      const byName = cards.find((c) => customerImportKey(c.name) === nameKey);
-      if (byName) return byName;
-    }
+/**
+ * People indexed by exact normalised name. `get` answers only when exactly one has the
+ * name; `has` says whether any does. For the calendar merge (BUG_FIX_BRIEF Problem 2
+ * step 3), which has nothing but a name to go on.
+ */
+export function uniqueNameIndex<T extends { name: string }>(people: T[]) {
+  const byName = new Map<string, T | null>();
+  for (const p of people) {
+    const key = customerImportKey(p.name || '');
+    byName.set(key, byName.has(key) ? null : p);
   }
-
-  const phone = phoneKey(jobCustomer.phone);
-  if (phone.length >= 7) {
-    const byPhone = cards.find((c) => phoneKey(c.phone) === phone);
-    if (byPhone) return byPhone;
-  }
-
-  return null;
+  return {
+    get: (name: string) => byName.get(customerImportKey(name || '')) ?? undefined,
+    has: (name: string) => byName.has(customerImportKey(name || '')),
+  };
 }
 
 /** A phone key is only trustworthy as an identity above this length. */
@@ -125,20 +159,24 @@ export function phoneVariants(phone: string | undefined | null): string[] {
 }
 
 /**
- * True when a job row (which carries only a free-text name + phone) belongs to this
- * customer. The phone is authoritative; the name is only accepted as a tiebreak when
- * the row has no usable phone at all, since `customerImportKey` is just a normalised
- * name and two people can share one.
+ * Request-derived customers (db-malf-cust-, db-inst-cust-, db-ongoing-cust-) that are an
+ * existing card: exactly one card has their phone, and it has their name. Maps derived id
+ * → card id, so the row's job shows under the card instead of as a second customer.
+ * `keep` ids stay separate (a scheduled filter job's id is built from the derived id).
  */
-export function jobRowMatchesCustomer(
-  row: { customer_name?: string | null; phone?: string | null },
-  customer: Pick<Customer, 'name' | 'phone'>,
-): boolean {
-  const rowPhone = phoneKey(row.phone);
-  const custPhone = phoneKey(customer.phone);
-  if (rowPhone.length >= MIN_PHONE_KEY_LENGTH && custPhone.length >= MIN_PHONE_KEY_LENGTH) {
-    return rowPhone === custPhone;
+export function derivedCardLinks(
+  derived: Customer[],
+  customersList: Customer[],
+  keep: Set<string>,
+): Map<string, string> {
+  const byPhone = buildUniquePhoneCardIndex(customersList);
+  const links = new Map<string, string>();
+  for (const c of derived) {
+    if (keep.has(c.id) || !c.name?.trim()) continue;
+    const card = byPhone.get(phoneKey(c.phone));
+    if (card && customerImportKey(card.name || '') === customerImportKey(c.name)) {
+      links.set(c.id, card.id);
+    }
   }
-  if (!row.customer_name?.trim() || !customer.name?.trim()) return false;
-  return customerImportKey(row.customer_name) === customerImportKey(customer.name);
+  return links;
 }

@@ -66,6 +66,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
+import { showConflictAlert } from "@/components/ConflictAlertDialog";
 import { AddressAutocomplete } from "../../AddressAutocomplete";
 import { CustomerInfoPopover } from "../../CustomerInfoPopover";
 import { DayRouteMap } from "../../DayRouteMap";
@@ -124,10 +125,12 @@ export function DayApprovalDialog({
   dateStr: string;
   dayJobs: Job[];
   filterJobs: Job[];
-  onApprove: (jobIds: string[], dateStr: string) => void;
+  // Both take this dialog's own copies (their tokens guard the save) and resolve to the
+  // ids of the stops that were NOT saved.
+  onApprove: (orderedJobs: Job[], dateStr: string) => Promise<string[]>;
   // Re-saves the stop order on an already-approved day. Writes times only and must NOT
   // touch approved_schedule_days, so re-saving can never clear the day's `locked` flag.
-  onSaveRouteOrder: (jobIds: string[], dateStr: string) => void;
+  onSaveRouteOrder: (orderedJobs: Job[], dateStr: string) => Promise<string[]>;
   onUnapprove: (dateStr: string, resetCompletions: boolean) => void;
   approvedDays: Set<string>;
   isLocked: boolean;
@@ -238,13 +241,34 @@ export function DayApprovalDialog({
       const incoming = new Map(initialJobs.map((j) => [j.id, j]));
       const kept = prev
         .filter((j) => incoming.has(j.id))
-        .map((j) => incoming.get(j.id)!);
+        // Fresh fields, but the token this dialog loaded: a save from here must still
+        // conflict with a change made since then (BUG_FIX_BRIEF Problem 1 step 4).
+        .map((j) => ({ ...incoming.get(j.id)!, updatedAt: j.updatedAt }));
       const keptIds = new Set(kept.map((j) => j.id));
       const added = initialJobs.filter((j) => !keptIds.has(j.id));
       return [...kept, ...added];
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jobIdsKey]);
+
+  // Some stops changed since this dialog loaded them, so they were not saved (and the day
+  // was not approved). Close: reopening loads fresh order and tokens.
+  const reportUnsaved = (unsaved: string[]) => {
+    if (unsaved.length === 0) return false;
+    const names = unsaved.map((id) => {
+      const job = orderedJobs.find((j) => j.id === id);
+      return (
+        customers.find((c) => c.id === job?.customerId)?.name ||
+        job?.customerName ||
+        "—"
+      );
+    });
+    showConflictAlert(
+      `${unsaved.length} עצירות לא נשמרו: ${names.join(", ")}. מישהו שינה את היום בזמן שהחלון היה פתוח. פתח את היום שוב ושמור מחדש.`,
+    );
+    onClose();
+    return true;
+  };
 
   // Reset per-day planning state when the dialog moves to another day.
   useEffect(() => {
@@ -1063,11 +1087,9 @@ export function DayApprovalDialog({
                   {!isApproved ? (
                     <Button
                       className='flex-1 min-w-0 gap-2 bg-success hover:bg-success/90 text-success-foreground'
-                      onClick={() => {
-                        onApprove(
-                          orderedJobs.map((j) => j.id),
-                          dateStr,
-                        );
+                      onClick={async () => {
+                        const unsaved = await onApprove(orderedJobs, dateStr);
+                        if (reportUnsaved(unsaved)) return;
                         toast.success(
                           `יום ${dayLabel} אושר — ${orderedJobs.length} משימות שובצו לטכנאי`,
                         );
@@ -1084,11 +1106,9 @@ export function DayApprovalDialog({
                     <Button
                       className='flex-1 min-w-0'
                       disabled={!hasUnsavedOrder}
-                      onClick={() => {
-                        onSaveRouteOrder(
-                          orderedJobs.map((j) => j.id),
-                          dateStr,
-                        );
+                      onClick={async () => {
+                        const unsaved = await onSaveRouteOrder(orderedJobs, dateStr);
+                        if (reportUnsaved(unsaved)) return;
                         toast.success(
                           `סדר המסלול נשמר — ${orderedJobs.length} עצירות`,
                         );

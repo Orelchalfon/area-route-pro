@@ -27,16 +27,18 @@ describe("service-cycle status", () => {
 
   it("falls back to calendar-synced is_done / status_label when no completion_status", () => {
     expect(statusText({ completion_status: null, is_done: true })).toBe("בוצע");
-    expect(statusText({ completion_status: null, is_done: false })).toBe(
-      "לא בוצע",
-    );
+    // Unreported rows are "טרם דווח", even when the calendar sync stamped "לא בוצע".
+    expect(statusText({ completion_status: null, is_done: false })).toBe("טרם דווח");
+    expect(
+      statusText({ completion_status: null, is_done: false, status_label: "לא בוצע" }),
+    ).toBe("טרם דווח");
     expect(
       statusText({ completion_status: null, is_done: false, status_label: "בוטל" }),
     ).toBe("בוטל");
     expect(statusClass({ completion_status: null, is_done: true })).toContain(
       "green",
     );
-    expect(statusClass({ completion_status: null, is_done: false })).toContain(
+    expect(statusClass({ completion_status: null, is_done: false })).not.toContain(
       "red",
     );
   });

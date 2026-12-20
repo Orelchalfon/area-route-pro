@@ -214,7 +214,7 @@ describe('buildSwapDayPlan', () => {
   });
 
   it('times each incoming block against the reported stops staying on that day', () => {
-    // נריה got through her 10:00 (90m) call before going home; שילה's day is untouched.
+    // נריה got through her 10:00 (90m) call before going home; דוד's day is untouched.
     const neria = [job('n-done', 90, '10:00', 'done'), job('n1', 20, '11:30')];
     const shilo = [job('s1', 30, '10:00'), job('s2', 45, '10:30')];
 
@@ -226,9 +226,9 @@ describe('buildSwapDayPlan', () => {
       DATE,
     );
 
-    // Into נריה's day: her reported call still owns 10:00–11:30, so שילה's stops start after it.
+    // Into נריה's day: her reported call still owns 10:00–11:30, so דוד's stops start after it.
     expect(toOther.assignments.map((a) => a.scheduledTime)).toEqual(['11:30', '12:00']);
-    // Into שילה's day: nothing stayed behind, so נריה's live stop keeps its own time.
+    // Into דוד's day: nothing stayed behind, so נריה's live stop keeps its own time.
     expect(toSource.assignments.map((a) => a.scheduledTime)).toEqual(['11:30']);
   });
 
@@ -263,7 +263,7 @@ describe('buildSwapDayPlan', () => {
     );
 
     expect(toOther.movedJobs).toHaveLength(0);
-    // שילה's reported call keeps 10:00–11:00, so נריה's stop lands after it.
+    // דוד's reported call keeps 10:00–11:00, so נריה's stop lands after it.
     expect(toSource.assignments).toEqual([
       { jobId: 'n1', technicianId: 'shilo', scheduledDate: DATE, scheduledTime: '11:00' },
     ]);
