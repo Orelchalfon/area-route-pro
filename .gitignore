@@ -66,3 +66,5 @@ sql/**
 supabase
 handoff/
 brainstorm_design.md
+# Sentry source-map upload token (local)
+.env.sentry-build-plugin

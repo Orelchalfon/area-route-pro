@@ -1,4 +1,5 @@
 import { showConflictAlert } from "@/components/ConflictAlertDialog";
+import * as Sentry from "@sentry/react";
 import { useActivityLogs } from "@/hooks/useActivityLogs";
 import { useApprovedDays } from "@/hooks/useApprovedDays";
 import { useArrivalConfirmations } from "@/hooks/useArrivalConfirmations";
@@ -211,6 +212,8 @@ export function useJobs() {
           error.deleted ? "המשימה נמחקה או נסגרה מאז שנפתחה" : CONFLICT_MESSAGE,
         );
       } else {
+        // Conflicts are expected between admins; only real save failures go to Sentry.
+        Sentry.captureException(error, { extra: { message } });
         toast.error("שמירת השינוי נכשלה", {
           description: "הנתונים יסונכרנו מחדש",
         });

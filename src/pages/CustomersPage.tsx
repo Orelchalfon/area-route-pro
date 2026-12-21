@@ -8,7 +8,6 @@ import { CustomerDetailsDialog } from '@/components/CustomerDetailsDialog';
 import { CustomerEditDialog } from '@/components/CustomerEditDialog';
 import { CustomerHistoryDialog } from '@/components/CustomerHistoryDialog';
 import { NewCustomerDialog } from '@/components/NewCustomerDialog';
-import { SmartDistributionDialog } from '@/components/SmartDistributionDialog';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -55,8 +54,6 @@ export default function CustomersPage() {
     updateCustomer,
     softDeleteCustomer,
     restoreCustomer,
-    distributeServiceTracks,
-    fetchAllUnassigned,
   } = useCustomerDirectory({ search: debouncedSearch, addLog, showDeleted });
 
   const { sentinelRef } = useInfiniteScroll(loadMore, hasMore);
@@ -128,7 +125,8 @@ export default function CustomersPage() {
           </Button>
           {!showDeleted && (
             <>
-              <SmartDistributionDialog loadEligible={fetchAllUnassigned} onDistribute={distributeServiceTracks} />
+              {/* "חלוקה חכמה" hidden: it assigns service tracks at random to every customer
+                  without one, with no undo. Restore SmartDistributionDialog once there is a real rule. */}
               <NewCustomerDialog onAdd={addCustomer} />
             </>
           )}
