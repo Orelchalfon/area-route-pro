@@ -4,7 +4,7 @@ import { ActivityLog, COMPLETION_STATUS_CONFIG, Customer, JOB_TYPE_CONFIG } from
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { cn } from '@/lib/utils';
-import { History, Loader2, MapPin, Wrench } from 'lucide-react';
+import { AlertTriangle, Filter, History, Loader2, MapPin, Wrench, type LucideIcon } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 
 interface CustomerHistoryDialogProps {
@@ -44,17 +44,25 @@ const timeLabel = (iso: string) => {
     : d.toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' });
 };
 
+// Same icon per job type as the monthly board, so a visit reads the same everywhere.
+const TYPE_ICON: Record<CustomerVisit['type'], LucideIcon> = {
+  filter_replacement: Filter,
+  malfunction: AlertTriangle,
+  installation: Wrench,
+};
+
 function VisitRow({ visit }: { visit: CustomerVisit }) {
   const outcome = visit.completionStatus ? COMPLETION_STATUS_CONFIG[visit.completionStatus] : null;
+  const TypeIcon = TYPE_ICON[visit.type];
   return (
     <div className="border border-border rounded-lg p-3 space-y-1.5 bg-card">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <Wrench className="w-4 h-4 text-muted-foreground shrink-0" aria-hidden="true" />
+          <TypeIcon className="w-4 h-4 text-muted-foreground shrink-0" aria-hidden="true" />
           <span className="text-sm font-semibold text-foreground truncate">
             {JOB_TYPE_CONFIG[visit.type].label}
           </span>
-          {visit.archived && (
+          {visit.archived && outcome && (
             <span className="text-[10px] text-muted-foreground border border-border rounded-full px-1.5 py-0.5 shrink-0">
               נסגר
             </span>
@@ -75,8 +83,9 @@ function VisitRow({ visit }: { visit: CustomerVisit }) {
           )}
         >
           {/* No report is itself information: the visit is on the books but nobody
-              said what happened. Saying so beats showing nothing. */}
-          {outcome ? outcome.label : 'ממתין לדיווח'}
+              said what happened. A closed call can no longer get one, so it is not
+              "waiting" — it was closed without a report. */}
+          {outcome ? outcome.label : visit.archived ? 'נסגר ללא דיווח' : 'ממתין לדיווח'}
         </span>
         {(visit.location || visit.city) && (
           <span className="text-xs text-muted-foreground inline-flex items-center gap-1">

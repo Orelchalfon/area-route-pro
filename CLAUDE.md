@@ -94,6 +94,16 @@ Google Maps **only** (`@react-google-maps/api`) — do not introduce Leaflet or 
 - **Forms:** react-hook-form + zod. **Data fetching:** TanStack Query. **Toasts:** sonner.
 - Tests use Vitest + jsdom + Testing Library (setup in `src/test/setup.ts`); colocate as `*.test.ts(x)` under `src/`. Focus tests on business rules, parsers (`src/lib/*Parser.ts`), and hooks.
 
+## Verification: finish the check end to end
+
+When you test or verify something, carry it through to the end yourself — every step the
+user would look at, not only the database or the code path. If a result can be seen in the
+app (a customer's history, a board chip, a toast), open that screen in the browser and check
+it. Do not end with "I did not check X" when X was reachable with the tools you have; check it.
+Report "not checked" only for what truly needs the user (their phone, their password, an
+account you cannot reach), and say exactly what they need to do. For deep code review use
+`/egm:egm-review` or ponytail (`/ponytail:ponytail-review`, `/ponytail:ponytail-audit`).
+
 ## Auth & deploy notes
 
 - Login is Supabase Auth (email/password) with **no public sign-up** — users are provisioned manually in the Supabase dashboard, and "Enable sign-ups" is turned off. Role-based access (admin/employee) is enforced via RLS (see `supabase/migrations/*_role_based_access.sql`, `*_restrict_rls_to_authenticated.sql`).
