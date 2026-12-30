@@ -39,6 +39,10 @@ export function resetFilterServiceWrites() {
   queues.clear();
 }
 
+// Off the board: "archived" = closed (or deleted), "returned" = sent back to reschedule.
+// Only a returned row comes back to the picker; either one is revived by scheduling it.
+const OFF_BOARD = ["archived", "returned"];
+
 const isUniqueViolation = (error: unknown) =>
   (error as { code?: string } | null)?.code === "23505";
 
@@ -50,7 +54,7 @@ async function reviveArchived(fields: FilterRowFields, updated_at: string, owner
     .from("scheduled_filter_services")
     .select("scheduled_date,technician_id,completion_status,completion_notes,location,city")
     .eq("job_key", fields.job_key)
-    .eq("status", "archived");
+    .in("status", OFF_BOARD);
   if (readError) throw readError;
   const prev = old?.[0];
   if (!prev) return false;
@@ -77,7 +81,7 @@ async function reviveArchived(fields: FilterRowFields, updated_at: string, owner
       updated_at,
     })
     .eq("job_key", fields.job_key)
-    .eq("status", "archived")
+    .in("status", OFF_BOARD)
     .select("job_key");
   if (error) throw error;
   return !!data?.length;
@@ -106,6 +110,7 @@ export function writeFilterServiceRow(
         })
         .eq("job_key", key)
         .neq("status", "archived")
+        .neq("status", "returned")
         .select("job_key");
       if (error) throw error;
       // Archived or deleted since this copy was read: never bring it back.

@@ -497,7 +497,7 @@ describe("filter rows: no blind upsert (BUG_FIX_BRIEF Problem 1 step 5)", () => 
     await approveAll(jobs);
     await run(() => jobs.current.markJobCompletion(FILTER.id, "need_return", "חסר"));
     await run(() => jobs.current.returnJob(FILTER.id));
-    expect(rowOf(FILTER.id).status).toBe("archived");
+    expect(rowOf(FILTER.id).status).toBe("returned");
 
     await run(() => jobs.current.assignFilterService(FILTER, "t2", "2026-12-08", ""));
     expect(rowOf(FILTER.id)).toMatchObject({
@@ -625,7 +625,7 @@ describe("request-derived customers get no filter cycle (phantom January jobs)",
     db.scheduled_filter_services = [
       {
         id: "s1", job_key: JANUARY, customer_id: DERIVED, scheduled_date: "2027-01-06",
-        scheduled_time: null, technician_id: "t1", status: "archived",
+        scheduled_time: null, technician_id: "t1", status: "returned",
         completion_status: "need_return", completion_notes: "חסר",
         estimated_duration: 20, location: "הרצל 1", city: "נתניה", notes: "",
       },
@@ -639,6 +639,33 @@ describe("request-derived customers get no filter cycle (phantom January jobs)",
     );
     expect(january.map((j) => j.id)).toEqual([JANUARY]);
     expect(january[0]).toMatchObject({ status: "draft", customerId: DERIVED });
+  });
+
+  // Manual test 3ג (2026-12-30): a CLOSED job came back to the picker, because close and
+  // return both wrote 'archived'. Closed stays 'archived'; only 'returned' comes back.
+  it("a closed job of such a customer does not come back to the picker", async () => {
+    db.scheduled_filter_services = [
+      {
+        id: "s1", job_key: JANUARY, customer_id: DERIVED, scheduled_date: "2027-01-07",
+        scheduled_time: null, technician_id: "t1", status: "archived",
+        completion_status: "done", completion_notes: "",
+        estimated_duration: 20, location: "הרצל 1", city: "נתניה", notes: "",
+      },
+      // A returned row in the same load proves the rows were read before asserting.
+      {
+        id: "s2", job_key: "filter-2027-2-other", customer_id: "other", scheduled_date: "2027-02-01",
+        scheduled_time: null, technician_id: "t1", status: "returned",
+        completion_status: "not_done", completion_notes: "",
+        estimated_duration: 20, location: "", city: "", notes: "",
+      },
+    ];
+    const jobs = await load();
+    await waitFor(() => expect(jobs.current.reportedFilterKeys.has("filter-2027-2-other")).toBe(true));
+    expect(jobs.current.reportedFilterKeys.has(JANUARY)).toBe(false);
+    const january = generateFilterJobs(
+      1, 2027, jobs.current.customersList, jobs.current.jobs, jobs.current.reportedFilterKeys,
+    );
+    expect(january).toEqual([]);
   });
 });
 

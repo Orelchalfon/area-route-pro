@@ -328,6 +328,7 @@ export function useJobs() {
         .eq("job_key", jobId)
         // A closed or returned job must not be revived by a late report.
         .neq("status", "archived")
+        .neq("status", "returned")
         .select("job_key");
       if (error) throw error;
       if (!data?.length) throw new ConflictError(true);
@@ -875,12 +876,13 @@ export function useJobs() {
   // Archive a synthetic filter job's scheduled_filter_services row (persistDbJob no-ops for
   // filter-… ids). Used by closeJob/archiveJob so closed/deleted filter jobs don't reload
   // onto the board or the service list.
-  const archiveFilterServiceRow = useCallback((jobId: string) => {
+  // "returned" (החזר קריאה) brings the job back to the picker; "archived" (closed) does not.
+  const archiveFilterServiceRow = useCallback((jobId: string, status: "archived" | "returned" = "archived") => {
     // Rescheduling it later must insert or revive the archived row, not update it.
     forgetFilterRow(jobId);
     void supabase
       .from("scheduled_filter_services")
-      .update({ status: "archived", updated_at: new Date().toISOString() })
+      .update({ status, updated_at: new Date().toISOString() })
       .eq("job_key", jobId)
       .then(({ error }) => {
         if (error) throw error;
@@ -968,7 +970,7 @@ export function useJobs() {
       // row (with its date, technician and completion report) survives, so the visit
       // still shows on the board as documentation. Deleting it destroyed that outright.
       if (isFilterJob(jobId)) {
-        archiveFilterServiceRow(jobId);
+        archiveFilterServiceRow(jobId, "returned");
         return prev.filter((j) => j.id !== jobId);
       }
 

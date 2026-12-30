@@ -64,7 +64,7 @@ function rowToJob(row: ScheduledFilterServiceRow): Job {
 
 export function useScheduledFilterServices() {
   const [jobs, setJobs] = useState<Job[]>([]);
-  // Archived rows that carry a technician report: a returned (or closed) visit. Their
+  // Rows sent back with "החזר קריאה" (status 'returned', not the closed 'archived'). Their
   // job key and customer stay known, so a customer with no filter month of its own
   // (request-derived, month 0) still gets the job back in the pool to reschedule.
   const [reported, setReported] = useState<{ jobKey: string; customerId: string }[]>([]);
@@ -88,10 +88,10 @@ export function useScheduledFilterServices() {
     }
 
     const rows = (data as ScheduledFilterServiceRow[] | null) ?? [];
-    setJobs(rows.filter((r) => r.status !== 'archived').map(rowToJob));
+    setJobs(rows.filter((r) => r.status !== 'archived' && r.status !== 'returned').map(rowToJob));
     setReported(
       rows
-        .filter((r) => r.status === 'archived' && r.completion_status)
+        .filter((r) => r.status === 'returned')
         .map((r) => ({ jobKey: r.job_key, customerId: r.customer_id })),
     );
     setLoaded(true);
