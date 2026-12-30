@@ -480,7 +480,7 @@ export function useJobs() {
     if (!same) derivedLinksRef.current = next;
     return derivedLinksRef.current;
   }, [dbCustomers, ongoingCustomers, dbBaseCustomers, scheduledFilterJobs, reportedFilterRows]);
-  // Returned filter jobs (archived with a report): the board regenerates them so they can
+  // Returned filter jobs (status 'returned'): the board regenerates them so they can
   // be rescheduled, even for a customer with no filter month (request-derived).
   const reportedFilterKeys = useMemo(
     () => new Set(reportedFilterRows.map((r) => r.jobKey)),
@@ -1516,6 +1516,7 @@ export function useJobs() {
 
   return {
     reportedFilterKeys,
+    derivedLinks,
     jobs,
     customersList,
     activeCustomers,

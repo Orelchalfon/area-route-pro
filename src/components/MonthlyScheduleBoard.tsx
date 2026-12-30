@@ -159,6 +159,7 @@ export function MonthlyScheduleBoard({
     resetDayCompletions,
     arrivalConfirmations,
     reportedFilterKeys,
+    derivedLinks,
   } = useJobsContext();
   const [currentMonth, setCurrentMonth] = useState(new Date());
   const [selectedTechId, setSelectedTechId] = useState<string>(
@@ -631,14 +632,17 @@ export function MonthlyScheduleBoard({
         live,
       ).map((r) => {
         // scheduled_filter_services holds no name of its own — resolve it here, where
-        // customersList is available (customer rows are never archived).
+        // customersList is available (customer rows are never archived). A request-derived
+        // customer shown under its card (closed job, no live row) takes the card's name.
         if (!r.customerId) return r;
-        const name = customersList.find((c) => c.id === r.customerId)?.name;
+        const id = derivedLinks.get(r.customerId) ?? r.customerId;
+        const name = customersList.find((c) => c.id === id)?.name;
         return name ? { ...r, customerName: name } : r;
       });
     },
     [
       customersList,
+      derivedLinks,
       documentationRecords,
       getFilterDayJobs,
       getManualDayJobs,
