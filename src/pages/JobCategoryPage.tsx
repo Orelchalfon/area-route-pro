@@ -87,7 +87,7 @@ export default function JobCategoryPage({
   const [editingJob, setEditingJob] = useState<Job | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Job | null>(null);
   const pendingDeleteName = pendingDelete
-    ? customersList.find((c) => c.id === pendingDelete.customerId)?.name
+    ? customersList.find((c) => c.id === pendingDelete.customerId)?.name?.trim()
     : undefined;
 
   const confirmDelete = () => {
