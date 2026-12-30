@@ -126,7 +126,11 @@ export function useJobDetailsSave() {
       const jobCustomer = customersList.find((c) => c.id === job.customerId);
       // Malfunctions/installations don't reference a customer row at all, so the card
       // has to be identified by phone and name before we can offer to update it.
-      const decision = jobCustomer ? decideCard(jobCustomer, customersList) : null;
+      // Decide on the phone being saved, not the one the job had: fixing a typo in the
+      // phone must not offer the card of whoever owns the wrong number.
+      const decision = jobCustomer
+        ? decideCard({ ...jobCustomer, phone: phone || jobCustomer.phone }, customersList)
+        : null;
       const card = decision?.kind === "reuse" ? decision.card : null;
       // Where a card update would land: the matched card, else (a new card, or one the
       // admin picks) the job's own customer. "none": no card at all.
