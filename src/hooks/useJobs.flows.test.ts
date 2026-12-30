@@ -618,6 +618,28 @@ describe("request-derived customers get no filter cycle (phantom January jobs)",
     const january = generateFilterJobs(1, 2027, jobs.current.customersList, jobs.current.jobs);
     expect(january.map((j) => j.id)).toEqual([JANUARY]);
   });
+
+  // Manual test 3ב (2026-12-30): "החזר קריאה" archives the row, and with month 0 the job
+  // vanished from the picker, so it could never be rescheduled.
+  it("a returned job of such a customer comes back to reschedule, with its customer", async () => {
+    db.scheduled_filter_services = [
+      {
+        id: "s1", job_key: JANUARY, customer_id: DERIVED, scheduled_date: "2027-01-06",
+        scheduled_time: null, technician_id: "t1", status: "archived",
+        completion_status: "need_return", completion_notes: "חסר",
+        estimated_duration: 20, location: "הרצל 1", city: "נתניה", notes: "",
+      },
+    ];
+    const jobs = await load();
+    await waitFor(() => expect(jobs.current.reportedFilterKeys.has(JANUARY)).toBe(true));
+    expect(job(jobs, JANUARY)).toBeUndefined();
+    expect(jobs.current.customersList.some((c) => c.id === DERIVED)).toBe(true);
+    const january = generateFilterJobs(
+      1, 2027, jobs.current.customersList, jobs.current.jobs, jobs.current.reportedFilterKeys,
+    );
+    expect(january.map((j) => j.id)).toEqual([JANUARY]);
+    expect(january[0]).toMatchObject({ status: "draft", customerId: DERIVED });
+  });
 });
 
 describe("a request row whose customer is a card shows under the card", () => {

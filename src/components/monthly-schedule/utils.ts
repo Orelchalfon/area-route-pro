@@ -36,8 +36,11 @@ export function generateFilterJobs(
   // Jobs already in state: a filter job scheduled before its customer's month changed
   // (e.g. request-derived customers, once month 1 and now 0) keeps showing.
   jobs: Job[] = [],
+  // Archived filter rows with a report (a returned visit): regenerated so they can be
+  // rescheduled, even when the customer has no filter month of its own.
+  reportedKeys: ReadonlySet<string> = new Set(),
 ): Job[] {
-  const known = new Set(jobs.map((j) => j.id));
+  const known = new Set([...jobs.map((j) => j.id), ...reportedKeys]);
   const monthCustomers = allCustomers.filter(
     (c) =>
       c.filterReplacementMonth === month ||

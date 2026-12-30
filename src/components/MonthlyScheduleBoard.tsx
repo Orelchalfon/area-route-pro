@@ -158,6 +158,7 @@ export function MonthlyScheduleBoard({
     unlockDay,
     resetDayCompletions,
     arrivalConfirmations,
+    reportedFilterKeys,
   } = useJobsContext();
   const [currentMonth, setCurrentMonth] = useState(new Date());
   const [selectedTechId, setSelectedTechId] = useState<string>(
@@ -322,7 +323,7 @@ export function MonthlyScheduleBoard({
 
   // Auto-generated filter jobs for this month, merged with global state + redistributed overdue jobs
   const filterJobs = useMemo(() => {
-    const generated = generateFilterJobs(month, year, eligibleForFilterJobs, jobs);
+    const generated = generateFilterJobs(month, year, eligibleForFilterJobs, jobs, reportedFilterKeys);
     const jobMap = new Map(jobs.map((j) => [j.id, j]));
     const generatedIds = new Set(generated.map((g) => g.id));
     const generatedCustomerIds = new Set(generated.map((g) => g.customerId));
@@ -351,7 +352,7 @@ export function MonthlyScheduleBoard({
         j.createdAt.startsWith(`${year}-${String(month).padStart(2, "0")}`),
     );
     return [...merged, ...redistributed];
-  }, [month, year, jobs, eligibleForFilterJobs]);
+  }, [month, year, jobs, eligibleForFilterJobs, reportedFilterKeys]);
 
   // Generate filter jobs for a 2-week range around a given date (for the picker)
   const getFilterJobsInRange = useCallback(
@@ -376,7 +377,7 @@ export function MonthlyScheduleBoard({
 
       monthsInRange.forEach((key) => {
         const [y, m] = key.split("-").map(Number);
-        const generated = generateFilterJobs(m, y, eligibleForFilterJobs, jobs);
+        const generated = generateFilterJobs(m, y, eligibleForFilterJobs, jobs, reportedFilterKeys);
         generated.forEach((gj) => {
           if (seenCustomerIds.has(gj.customerId)) return;
           seenCustomerIds.add(gj.customerId);
@@ -397,7 +398,7 @@ export function MonthlyScheduleBoard({
 
       return allRangeJobs;
     },
-    [eligibleForFilterJobs, jobs],
+    [eligibleForFilterJobs, jobs, reportedFilterKeys],
   );
   const [extraFilterAssignments, setExtraFilterAssignments] = useState<
     Map<string, Job[]>

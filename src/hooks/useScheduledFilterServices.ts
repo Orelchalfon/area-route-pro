@@ -64,6 +64,10 @@ function rowToJob(row: ScheduledFilterServiceRow): Job {
 
 export function useScheduledFilterServices() {
   const [jobs, setJobs] = useState<Job[]>([]);
+  // Archived rows that carry a technician report: a returned (or closed) visit. Their
+  // job key and customer stay known, so a customer with no filter month of its own
+  // (request-derived, month 0) still gets the job back in the pool to reschedule.
+  const [reported, setReported] = useState<{ jobKey: string; customerId: string }[]>([]);
   const [loaded, setLoaded] = useState(false);
   // Only the newest refetch may publish: an older, slower response would put back a job
   // a newer one already dropped.
@@ -74,7 +78,6 @@ export function useScheduledFilterServices() {
     const { data, error } = await supabase
       .from('scheduled_filter_services')
       .select(SCHEDULED_FILTER_SERVICE_COLUMNS)
-      .or('status.is.null,status.neq.archived')
       .order('scheduled_date', { ascending: true });
     if (generation !== generationRef.current) return;
 
@@ -84,9 +87,12 @@ export function useScheduledFilterServices() {
       return;
     }
 
-    setJobs(
-      ((data as ScheduledFilterServiceRow[] | null) ?? [])
-        .map(rowToJob),
+    const rows = (data as ScheduledFilterServiceRow[] | null) ?? [];
+    setJobs(rows.filter((r) => r.status !== 'archived').map(rowToJob));
+    setReported(
+      rows
+        .filter((r) => r.status === 'archived' && r.completion_status)
+        .map((r) => ({ jobKey: r.job_key, customerId: r.customer_id })),
     );
     setLoaded(true);
   }, []);
@@ -106,5 +112,5 @@ export function useScheduledFilterServices() {
     };
   }, [refresh]);
 
-  return { jobs, loaded, refresh };
+  return { jobs, reported, loaded, refresh };
 }

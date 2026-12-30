@@ -116,6 +116,7 @@ export function useJobs() {
   } = useMalfunctionsInstallations();
   const {
     jobs: scheduledFilterJobs,
+    reported: reportedFilterRows,
     loaded: scheduledFilterLoaded,
     refresh: refreshScheduledFilterServices,
   } =
@@ -471,13 +472,19 @@ export function useJobs() {
     const next = derivedCardLinks(
       [...dbCustomers, ...ongoingCustomers.filter((c) => isOngoingCustomer(c.id))],
       dbBaseCustomers,
-      new Set(scheduledFilterJobs.map((j) => j.customerId)),
+      new Set([...scheduledFilterJobs, ...reportedFilterRows].map((j) => j.customerId)),
     );
     const prev = derivedLinksRef.current;
     const same = next.size === prev.size && [...next].every(([k, v]) => prev.get(k) === v);
     if (!same) derivedLinksRef.current = next;
     return derivedLinksRef.current;
-  }, [dbCustomers, ongoingCustomers, dbBaseCustomers, scheduledFilterJobs]);
+  }, [dbCustomers, ongoingCustomers, dbBaseCustomers, scheduledFilterJobs, reportedFilterRows]);
+  // Returned filter jobs (archived with a report): the board regenerates them so they can
+  // be rescheduled, even for a customer with no filter month (request-derived).
+  const reportedFilterKeys = useMemo(
+    () => new Set(reportedFilterRows.map((r) => r.jobKey)),
+    [reportedFilterRows],
+  );
   const linkToCards = useCallback(
     (list: Job[]) =>
       list.map((j) => {
@@ -1506,6 +1513,7 @@ export function useJobs() {
   );
 
   return {
+    reportedFilterKeys,
     jobs,
     customersList,
     activeCustomers,
