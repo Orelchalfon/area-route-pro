@@ -93,7 +93,7 @@ export default function JobCategoryPage({
   const confirmDelete = () => {
     if (!pendingDelete) return;
     archiveJob(pendingDelete.id);
-    toast.success("הרשומה נמחקה");
+    toast.success("הפנייה הועברה לארכיון");
     setPendingDelete(null);
   };
 
@@ -274,20 +274,18 @@ export default function JobCategoryPage({
         onOpenChange={(open) => !open && setPendingDelete(null)}>
         <AlertDialogContent dir='rtl'>
           <AlertDialogHeader>
-            <AlertDialogTitle className='text-right'>מחיקת רשומה</AlertDialogTitle>
-            <AlertDialogDescription className='text-right'>
+            <AlertDialogTitle className='text-start'>העברה לארכיון</AlertDialogTitle>
+            {/* archiveJob only sets status 'archived': nothing is deleted, and the
+                customer's history still shows the visit. */}
+            <AlertDialogDescription className='text-start'>
               {pendingDeleteName
-                ? `האם למחוק את הרשומה של ${pendingDeleteName}? הרשומה תוסתר מהרשימה.`
-                : "האם למחוק את הרשומה? הרשומה תוסתר מהרשימה."}
+                ? `להעביר לארכיון את הפנייה של ${pendingDeleteName}? היא תוסתר מהרשימות ומהלוח, וההיסטוריה שלה בכרטיס הלקוח תישמר.`
+                : "להעביר את הפנייה לארכיון? היא תוסתר מהרשימות ומהלוח, וההיסטוריה שלה בכרטיס הלקוח תישמר."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>ביטול</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={confirmDelete}
-              className='bg-destructive text-destructive-foreground hover:bg-destructive/90'>
-              מחק
-            </AlertDialogAction>
+            <AlertDialogAction onClick={confirmDelete}>העבר לארכיון</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

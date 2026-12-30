@@ -1,5 +1,5 @@
 import { Job } from "@/types";
-import { Pencil, Trash2, Undo2 } from "lucide-react";
+import { Archive, Pencil, Undo2 } from "lucide-react";
 
 export function JobRowActions({
   job,
@@ -32,10 +32,10 @@ export function JobRowActions({
       </button>
       <button
         onClick={() => onDeleteJob(job)}
-        className='p-1.5 rounded hover:bg-destructive/10 transition-colors'
-        aria-label='מחק רשומה'
-        title='מחק'>
-        <Trash2 className='w-3.5 h-3.5 text-destructive' />
+        className='p-1.5 rounded hover:bg-muted/50 transition-colors'
+        aria-label='העבר לארכיון'
+        title='העבר לארכיון'>
+        <Archive className='w-3.5 h-3.5 text-muted-foreground' />
       </button>
     </div>
   );
