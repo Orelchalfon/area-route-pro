@@ -73,7 +73,6 @@ import {
   JobStatus,
   JobType,
   SERVICE_TRACK_CONFIG,
-  ServiceTrack,
 } from "@/types";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -421,16 +420,18 @@ export function useJobs() {
   // Remove a scheduled filter job: delete the DB row and drop it from global jobs.
   const unassignFilterService = useCallback((jobId: string) => {
     forgetFilterRow(jobId);
+    const fail = (error: unknown) =>
+      handlePersistFailure(`Failed to remove scheduled filter service ${jobId}`, error);
     void supabase
       .from("scheduled_filter_services")
       .delete()
       .eq("job_key", jobId)
-      .then(({ error }) => {
-        if (error) throw error;
-      })
-      .catch((error) => {
-        handlePersistFailure(`Failed to remove scheduled filter service ${jobId}`, error);
-      });
+      .then(
+        ({ error }) => {
+          if (error) fail(error);
+        },
+        fail,
+      );
     setJobs((prev) => prev.filter((j) => j.id !== jobId));
   }, [handlePersistFailure]);
 
@@ -880,16 +881,18 @@ export function useJobs() {
   const archiveFilterServiceRow = useCallback((jobId: string, status: "archived" | "returned" = "archived") => {
     // Rescheduling it later must insert or revive the archived row, not update it.
     forgetFilterRow(jobId);
+    const fail = (error: unknown) =>
+      handlePersistFailure(`Failed to archive scheduled filter service ${jobId}`, error);
     void supabase
       .from("scheduled_filter_services")
       .update({ status, updated_at: new Date().toISOString() })
       .eq("job_key", jobId)
-      .then(({ error }) => {
-        if (error) throw error;
-      })
-      .catch((error) => {
-        handlePersistFailure(`Failed to archive scheduled filter service ${jobId}`, error);
-      });
+      .then(
+        ({ error }) => {
+          if (error) fail(error);
+        },
+        fail,
+      );
   }, [handlePersistFailure]);
 
   const closeJob = (jobId: string) => {
@@ -1436,34 +1439,6 @@ export function useJobs() {
     [addLog, customersList],
   );
 
-  const distributeServiceTracks = (
-    assignments: {
-      customerId: string;
-      track: ServiceTrack;
-      nextServiceDate: string;
-    }[],
-  ) => {
-    setCustomersList((prev) => {
-      const map = new Map(assignments.map((a) => [a.customerId, a]));
-      return prev.map((c) => {
-        const a = map.get(c.id);
-        if (a) {
-          addLog(
-            c.id,
-            "שיוך מסלול",
-            `שויך למסלול ${SERVICE_TRACK_CONFIG[a.track].label} — שירות הבא: ${a.nextServiceDate}`,
-          );
-          return {
-            ...c,
-            serviceTrack: a.track,
-            nextServiceDate: a.nextServiceDate,
-          };
-        }
-        return c;
-      });
-    });
-  };
-
   const recalcNextServiceDate = (customerId: string) => {
     setCustomersList((prev) =>
       prev.map((c) => {
@@ -1566,7 +1541,6 @@ export function useJobs() {
     getJobsByTechnician,
     fetchCustomerLogs: fetchLinkedCustomerLogs,
     addLog,
-    distributeServiceTracks,
     recalcNextServiceDate,
     resetServiceCycle,
   };

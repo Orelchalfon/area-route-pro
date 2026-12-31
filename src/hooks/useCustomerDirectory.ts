@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
-import { Customer, ServiceTrack } from '@/types';
+import { Customer } from '@/types';
 import {
   rowToCustomer,
   customerDbId,
@@ -360,65 +360,6 @@ export function useCustomerDirectory({
     [setCustomerActive],
   );
 
-  // Fetch every unassigned customer (full rows) for Smart Distribution, which needs
-  // the whole eligible set, not just the loaded page.
-  const fetchAllUnassigned = useCallback(async (): Promise<Customer[]> => {
-    const all: Customer[] = [];
-    const SIZE = 1000;
-    let from = 0;
-    let more = true;
-    while (more) {
-      const { data, error: queryError } = await supabase
-        .from('customers')
-        .select(CUSTOMER_COLUMNS)
-        .eq('is_active', true)
-        .is('service_track', null)
-        .order('name', { ascending: true })
-        .range(from, from + SIZE - 1);
-      if (queryError) break;
-      const rows = (data as CustomerRow[] | null) ?? [];
-      all.push(...rows.map(rowToCustomer));
-      from += SIZE;
-      more = rows.length === SIZE;
-    }
-    return all;
-  }, []);
-
-  // Persist track assignments to the DB. nextServiceDate is constant per track, so
-  // group by track and update with `.in(ids)` (chunked to keep request URLs sane).
-  const distributeServiceTracks = useCallback(
-    async (
-      assignments: { customerId: string; track: ServiceTrack; nextServiceDate: string }[],
-    ) => {
-      const byTrack = new Map<ServiceTrack, { date: string; ids: string[] }>();
-      for (const a of assignments) {
-        const uuid = customerDbId(a.customerId);
-        if (!uuid) continue;
-        const entry = byTrack.get(a.track) ?? { date: a.nextServiceDate, ids: [] };
-        entry.ids.push(uuid);
-        byTrack.set(a.track, entry);
-      }
-
-      const CHUNK = 200;
-      for (const [track, { date, ids }] of byTrack) {
-        for (let i = 0; i < ids.length; i += CHUNK) {
-          const slice = ids.slice(i, i + CHUNK);
-          const { error: updateError } = await supabase
-            .from('customers')
-            .update({ service_track: track, next_service_date: date, source: 'app' })
-            .in('id', slice);
-          if (updateError) {
-            console.error('Failed to persist distribution chunk:', updateError);
-            throw updateError;
-          }
-        }
-      }
-
-      await refetchLoaded();
-    },
-    [refetchLoaded],
-  );
-
   return {
     customers,
     loading,
@@ -432,7 +373,5 @@ export function useCustomerDirectory({
     updateCustomer,
     softDeleteCustomer,
     restoreCustomer,
-    distributeServiceTracks,
-    fetchAllUnassigned,
   };
 }

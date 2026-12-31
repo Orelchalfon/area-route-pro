@@ -123,13 +123,7 @@ export default function CustomersPage() {
             {showDeleted ? <Undo2 className="w-4 h-4 me-1" /> : <Trash2 className="w-4 h-4 me-1" />}
             {showDeleted ? 'חזרה לפעילים' : 'הצג מחוקים'}
           </Button>
-          {!showDeleted && (
-            <>
-              {/* "חלוקה חכמה" hidden: it assigns service tracks at random to every customer
-                  without one, with no undo. Restore SmartDistributionDialog once there is a real rule. */}
-              <NewCustomerDialog onAdd={addCustomer} />
-            </>
-          )}
+          {!showDeleted && <NewCustomerDialog onAdd={addCustomer} />}
         </div>
       </div>
 

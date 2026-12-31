@@ -39,10 +39,10 @@ Use **pnpm** (repo ships `pnpm-lock.yaml`). Requires Node 20+ (`.nvmrc`).
 ### Central job state: `useJobs` → `JobsProvider` → `useJobsContext`
 The entire app's job/customer/scheduling state lives in a single hook, **`src/hooks/useJobs.ts`**, exposed app-wide through `JobsProvider` (`src/contexts/JobsContext.tsx`). Components read it via `useJobsContext()`, never by calling `useJobs` directly. `useJobs` **merges several data sources into one unified `jobs`/`customers` list**:
 
-- `src/data/mockData.ts` — seed jobs/technicians (`initialJobs`, `technicians`)
+- `src/data/technicians.ts` — the two technicians (`t1` דוד, `t2` נריה); there is no mock job data
 - `useMalfunctionsInstallations` — real malfunctions/installations rows from Supabase
 - `useCustomers` — base customer records from Supabase
-- `useICSImport` — ongoing-service tasks parsed from an `.ics` calendar
+- `useOngoingServices` — ongoing-service rows; `buildCalendarServiceData` derives the calendar enrichment from them
 - `useScheduledFilterServices` — persisted scheduling for synthetic filter jobs
 - `loadCustomersFromCSV` — customer CSV import
 
@@ -71,13 +71,17 @@ flow above and the customer write-through in `useCustomers.ts`/`useJobs.ts`). Se
 from the bundled `public/contacts.csv` / `public/calendar_1.ics` via `scripts/backfill_customers.mjs`
 (`--emit-csv` produces a table-shaped CSV for the Supabase dashboard importer; no service-role key needed).
 
-**Legacy Make.com sync (do not extend):** historically, field data originated in Google Sheets and synced
-into Supabase via **Make.com** scenarios and edge functions in `supabase/functions/` (`receive-from-make`,
-`send-to-make`; `get-google-maps-key` is still used for the Maps key). Rows carry a `source` field
-(`app` / `make` / `sheets`) and a `notify_make_on_change` trigger fires a webhook on non-`sheets` writes to
-avoid loops. This pipeline is being decommissioned — treat the `source` field, the trigger, and the
-make edge functions as vestigial. Keep setting `source: 'app'` on writes for now (harmless), but don't build
-new behavior on the Make sync. `HANDOFF_make_supabase_sync.md` / `tal_hermon_make_blueprints/` are historical.
+**Make.com sync is gone from the app.** No code in this repo calls it and no table has the
+`notify_make_on_change` trigger. Leftovers: the `source` column (`app` / `sheets` / `calendar`; keep setting
+`source: 'app'` on inserts, never change it on job updates because the employee RLS trigger rejects that).
+Don't build anything new on the Make sync.
+
+### Live database rules (owner decisions)
+- **No writes to the live Supabase project** (data, migrations, edge functions) without a backup and the
+  owner's explicit approval in chat. Read-only `select` is fine. Write migrations as files first.
+- Settled, don't re-argue: no Postgres RPC for multi-row writes, no FK/CHECK/NOT NULL constraints, don't drop
+  `import_key`, never match a customer card by name alone.
+- No customer names or phones in files that go to git.
 
 ### Areas are derived from city, not from sheet columns
 `src/lib/areas.ts` maps each city to an area (`CITY_AREA`) by real Israeli geography. The source sheets' hand-entered region columns are unreliable, so **never trust a row's region column — derive the area from the city name**. Add new cities to `CITY_AREA` as they appear.
@@ -114,4 +118,5 @@ account you cannot reach), and say exactly what they need to do. For deep code r
 
 - `sessions/*.txt` — cross-session memory; read the newest first (see the section at the top of this file).
 - `CLAUDE_CODE_BRIEF.md` — full Hebrew product/data-model/business-logic spec (the canonical source for scheduling rules, service tracks, and the data model).
-- `AGENTS.md` — contributor guide. `README.md` — setup/deploy. `HANDOFF_make_supabase_sync.md` — Make↔Supabase sync state.
+- `AGENTS.md` — contributor guide. `README.md` — setup/deploy. `BUG_FIX_BRIEF.md` — concurrent edits, merged customers, orphan visits.
+- `HANDOFF_second_phone.md` — spec of a feature that is not built yet (second phone number).

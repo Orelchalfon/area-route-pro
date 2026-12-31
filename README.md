@@ -72,9 +72,8 @@ the SPA fallback redirect required by React Router).
    which locks all tables to authenticated users only. Apply with the Supabase CLI
    (`supabase db push`) or via the dashboard. **Create at least one auth user first**
    (see [Authentication](#authentication)) so you can still log in after RLS is tightened.
-2. **Deploy the edge functions**: `get-google-maps-key`, `receive-from-make`, `send-to-make`
+2. **Deploy the edge functions**: `get-google-maps-key`, `admin-create-user`
    (`supabase functions deploy <name>`).
 3. **Set Supabase function secrets**:
    - `GOOGLE_MAPS_API_KEY` — used by `get-google-maps-key`. Restrict the key in Google Cloud
      Console (HTTP referrers / enabled APIs) since it is served to the browser at runtime.
-   - `MAKE_WEBHOOK_SECRET` — shared secret validating Make → Supabase webhook calls.

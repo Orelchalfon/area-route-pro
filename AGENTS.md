@@ -2,7 +2,7 @@
 
 ## Project Structure & Module Organization
 
-This is a Vite 5 + React 18 + TypeScript app for Hebrew RTL field-service routing. Main app code lives in `src/`: pages in `src/pages`, reusable components in `src/components`, shadcn/ui primitives in `src/components/ui`, hooks in `src/hooks`, shared types in `src/types`, parsers/utilities in `src/lib`, and mock/bootstrap data in `src/data`. Static import files and assets live in `public/` and `src/assets/`. Supabase migrations are in `supabase/migrations`, and Edge Functions are in `supabase/functions`.
+This is a Vite 5 + React 18 + TypeScript app for Hebrew RTL field-service routing. Main app code lives in `src/`: pages in `src/pages`, reusable components in `src/components`, shadcn/ui primitives in `src/components/ui`, hooks in `src/hooks`, shared types in `src/types`, parsers/utilities in `src/lib`, and the technician list in `src/data`. Static import files and assets live in `public/` and `src/assets/`. Supabase migrations are in `supabase/migrations`, and Edge Functions are in `supabase/functions`.
 
 ## Build, Test, and Development Commands
 
@@ -31,8 +31,8 @@ Tests use Vitest with jsdom and Testing Library setup in `src/test/setup.ts`. Pl
 
 Recent history uses short descriptive commits such as `Changes`, `Update plan`, and Hebrew summaries. Prefer clearer imperative messages going forward, for example `Add route completion validation` or `Fix RTL schedule layout`.
 
-Pull requests should include a concise summary, changed areas, test results, linked issues when relevant, and screenshots or short recordings for UI changes. Call out Supabase migrations, Edge Function changes, environment variables, and Make.com or Google Maps integration impacts.
+Pull requests should include a concise summary, changed areas, test results, linked issues when relevant, and screenshots or short recordings for UI changes. Call out Supabase migrations, Edge Function changes, environment variables, and Google Maps integration impacts.
 
 ## Security & Configuration Tips
 
-Do not commit `.env` files or secrets. Google Maps keys should flow through `get-google-maps-key`; Make.com webhooks belong in Supabase secrets. Be careful with RLS, auth, billing, and webhook paths. Use Google Maps for mapping work; do not introduce Leaflet or Mapbox unless the architecture changes intentionally.
+Do not commit `.env` files or secrets. Google Maps keys should flow through `get-google-maps-key`. Be careful with RLS, auth, billing, and webhook paths. Use Google Maps for mapping work; do not introduce Leaflet or Mapbox unless the architecture changes intentionally.
