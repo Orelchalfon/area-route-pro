@@ -28,6 +28,15 @@ export function filterEligibleCustomers(
   );
 }
 
+/**
+ * Whether the day window shows its action row (approve / save order / ⋯ menu). A day
+ * with no live stops has nothing to approve or reorder, but an APPROVED one still needs
+ * the menu: "בטל אישור יום" lives only there, and every stop may have been closed or
+ * removed since the approval.
+ */
+export const showDayActions = (stopCount: number, isApproved: boolean) =>
+  stopCount > 0 || isApproved;
+
 // Generate filter replacement jobs for a given month based on customer data
 export function generateFilterJobs(
   month: number,

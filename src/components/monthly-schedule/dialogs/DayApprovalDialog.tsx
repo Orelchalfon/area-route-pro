@@ -76,7 +76,7 @@ import { typeColors, typeIcons } from "../constants";
 import { useDragReorder } from "../hooks/useDragReorder";
 import { useJobEditForm } from "../hooks/useJobEditForm";
 import { buildRouteSheetRows } from "../routeSheet";
-import { calculateTimeRanges } from "../utils";
+import { calculateTimeRanges, showDayActions } from "../utils";
 
 const DOCUMENTED_OUTCOME: Record<CompletionStatus, string> = {
   done: "✓ בוצע",
@@ -1065,10 +1065,9 @@ export function DayApprovalDialog({
               {/* Day actions. One row, laid out right-to-left by the enclosing dir='rtl':
                   primary action · save · everything else behind a menu. An unapproved day
                   has only the one button, so it keeps the full width and the full label.
-                  Hidden entirely on a day with no live stops: it reached this dialog for
-                  its documentation alone, and there is nothing left to approve, print,
-                  transfer or reset — the same read-only record the detail view showed. */}
-              {orderedJobs.length > 0 && (
+                  Hidden on an unapproved day with no live stops: there is nothing to
+                  approve. An approved empty day keeps the row for "בטל אישור יום". */}
+              {showDayActions(orderedJobs.length, isApproved) && (
               <div className='shrink-0 space-y-2'>
                 {isApproved && (
                   <div className='flex items-center justify-center gap-2 p-3 bg-success/10 rounded-lg text-success text-sm font-medium'>
@@ -1097,7 +1096,7 @@ export function DayApprovalDialog({
                       <CheckCircle className='w-4 h-4 shrink-0' />
                       <span className='truncate'>אשר יום ושלח הודעות ללקוחות</span>
                     </Button>
-                  ) : (
+                  ) : orderedJobs.length === 0 ? null : (
                     /* Re-save the arrangement on an already-approved day. Writes stop
                        times only — it must not re-approve, or it would risk clearing
                        the day's lock. It is the one thing a manager does repeatedly on an
