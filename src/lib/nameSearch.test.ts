@@ -3,6 +3,7 @@ import {
   MAX_NAME_TOKENS,
   nameMatchesAllTokens,
   nameSearchTokens,
+  phoneMatchesQuery,
 } from './nameSearch';
 
 describe('nameSearchTokens', () => {
@@ -82,5 +83,20 @@ describe('nameMatchesAllTokens', () => {
     expect(nameMatchesAllTokens(undefined, tokens)).toBe(false);
     expect(nameMatchesAllTokens(null, tokens)).toBe(false);
     expect(nameMatchesAllTokens('', tokens)).toBe(false);
+  });
+});
+
+describe("phoneMatchesQuery", () => {
+  it("matches a phone written with or without dashes and spaces", () => {
+    expect(phoneMatchesQuery("0521234567", "052-123-4567")).toBe(true);
+    expect(phoneMatchesQuery("052-123", "0521234567")).toBe(true);
+    expect(phoneMatchesQuery("1234567", "052 1234567")).toBe(true);
+  });
+
+  it("ignores non-phone queries, short digit runs and empty phones", () => {
+    expect(phoneMatchesQuery("דנה לוי", "0521234567")).toBe(false);
+    expect(phoneMatchesQuery("052", "0521234567")).toBe(false);
+    expect(phoneMatchesQuery("0521234567", null)).toBe(false);
+    expect(phoneMatchesQuery("0521234567", "0501111111")).toBe(false);
   });
 });

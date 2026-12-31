@@ -31,7 +31,7 @@ import {
   X,
 } from "lucide-react";
 import { format } from "date-fns";
-import { nameMatchesAllTokens, nameSearchTokens } from "@/lib/nameSearch";
+import { nameMatchesAllTokens, nameSearchTokens, phoneMatchesQuery } from "@/lib/nameSearch";
 import { useCallback, useDeferredValue, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { ClientSearchResults } from "./service-cycle/ClientSearchResults";
@@ -188,8 +188,8 @@ export default function ServiceCyclePage() {
   const currentYear = new Date().getFullYear();
 
   // Client search across all related records (ongoing services + malfunctions + installations),
-  // all years. Ongoing services have no structured client/phone/address — only task_description
-  // + location — so those are the only fields matched there.
+  // all years. A service row matches on its text, its own name/phone, or the phone of the card
+  // it is linked to; phones compare by digits only, however they were written.
   const searchResults = useMemo(() => {
     const q = deferredQuery.trim().toLowerCase();
     if (!q) return { ongoing: [], jobs: [], total: 0 };
@@ -202,7 +202,13 @@ export default function ServiceCyclePage() {
     const customersById = new Map(customersList.map((c) => [c.id, c]));
 
     const ongoing = services
-      .filter((s) => matches(s.task_description, s.location))
+      .filter(
+        (s) =>
+          matches(s.task_description, s.location, s.customer_name) ||
+          phoneMatchesQuery(q, s.phone) ||
+          (!!s.customer_id &&
+            phoneMatchesQuery(q, customersById.get(makeDbCustomerId(s.customer_id))?.phone)),
+      )
       .sort((a, b) => serviceDisplayDate(b).localeCompare(serviceDisplayDate(a)));
 
     const jobMatches = jobs
@@ -218,7 +224,7 @@ export default function ServiceCyclePage() {
           job.city,
           job.location,
         );
-        if (textMatch) return true;
+        if (textMatch || phoneMatchesQuery(q, customer?.phone)) return true;
 
         // A multi-word query also matches the customer's name with the words in
         // any order — the same person is stored as both "נילי אגסי" and "אגסי נילי".

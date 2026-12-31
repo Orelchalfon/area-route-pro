@@ -61,3 +61,16 @@ export function nameMatchesAllTokens(
   const haystack = name.toLowerCase();
   return tokens.every((token) => haystack.includes(token));
 }
+
+/** Fewest digits a query needs before it is treated as (part of) a phone number. */
+export const MIN_PHONE_QUERY_DIGITS = 4;
+
+/**
+ * A phone query matches whatever way the number was written: "0521234567",
+ * "052-123-4567" and "052 1234567" are the same line (only digits compare).
+ */
+export function phoneMatchesQuery(query: string, phone: string | null | undefined): boolean {
+  const digits = query.replace(/\D/g, "");
+  if (digits.length < MIN_PHONE_QUERY_DIGITS || !phone) return false;
+  return phone.replace(/\D/g, "").includes(digits);
+}
