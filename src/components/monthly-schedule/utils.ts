@@ -48,13 +48,15 @@ export function generateFilterJobs(
   // Archived filter rows with a report (a returned visit): regenerated so they can be
   // rescheduled, even when the customer has no filter month of its own.
   reportedKeys: ReadonlySet<string> = new Set(),
+  // Closed (archived) rows: that month's visit is done — never generate it again.
+  closedKeys: ReadonlySet<string> = new Set(),
 ): Job[] {
   const known = new Set([...jobs.map((j) => j.id), ...reportedKeys]);
-  const monthCustomers = allCustomers.filter(
-    (c) =>
-      c.filterReplacementMonth === month ||
-      known.has(makeFilterJobId(year, month, c.id)),
-  );
+  const monthCustomers = allCustomers.filter((c) => {
+    const id = makeFilterJobId(year, month, c.id);
+    if (known.has(id)) return true;
+    return c.filterReplacementMonth === month && !closedKeys.has(id);
+  });
   return monthCustomers.map((customer) => ({
     id: makeFilterJobId(year, month, customer.id),
     type: "filter_replacement" as const,

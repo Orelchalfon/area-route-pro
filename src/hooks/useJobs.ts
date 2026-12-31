@@ -116,6 +116,7 @@ export function useJobs() {
   const {
     jobs: scheduledFilterJobs,
     reported: reportedFilterRows,
+    closedKeys: closedFilterKeys,
     loaded: scheduledFilterLoaded,
     refresh: refreshScheduledFilterServices,
   } =
@@ -1491,6 +1492,7 @@ export function useJobs() {
 
   return {
     reportedFilterKeys,
+    closedFilterKeys,
     derivedLinks,
     jobs,
     customersList,

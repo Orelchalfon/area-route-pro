@@ -590,6 +590,47 @@ describe("filter merge (BUG_FIX_BRIEF Problem 1 step 6)", () => {
   });
 });
 
+// 2026-12-31: a regular customer's January filter job, done and closed in December, came
+// back to the picker as waiting — the board regenerates it from the customer's month.
+describe("a closed filter job of a regular customer is not generated again", () => {
+  const generate = (jobs: Jobs) =>
+    generateFilterJobs(
+      12, 2026, jobs.current.customersList, jobs.current.jobs,
+      jobs.current.reportedFilterKeys, jobs.current.closedFilterKeys,
+    ).map((j) => j.id);
+  beforeEach(() => {
+    row("customers", "id", "c3").filter_replacement_month = 12;
+  });
+
+  it("close it, reload: that month's job is gone; a deleted or returned row comes back", async () => {
+    let jobs = await load();
+    expect(generate(jobs)).toContain(FILTER.id);
+
+    await approveAll(jobs);
+    await run(() => jobs.current.markJobCompletion(FILTER.id, "done", ""));
+    await run(() => jobs.current.closeJob(FILTER.id));
+    expect(rowOf(FILTER.id).status).toBe("archived");
+    cleanup();
+    jobs = await load();
+    await waitFor(() => expect(jobs.current.closedFilterKeys.has(FILTER.id)).toBe(true));
+    expect(generate(jobs)).not.toContain(FILTER.id);
+
+    // Returned (החזר קריאה) comes back to reschedule.
+    rowOf(FILTER.id).status = "returned";
+    cleanup();
+    jobs = await load();
+    await waitFor(() => expect(jobs.current.reportedFilterKeys.has(FILTER.id)).toBe(true));
+    expect(generate(jobs)).toContain(FILTER.id);
+
+    // Removed from the schedule (row deleted): back in the pool.
+    db.scheduled_filter_services = [];
+    cleanup();
+    jobs = await load();
+    await waitFor(() => expect(jobs.current.reportedFilterKeys.size).toBe(0));
+    expect(generate(jobs)).toContain(FILTER.id);
+  });
+});
+
 describe("request-derived customers get no filter cycle (phantom January jobs)", () => {
   const DERIVED = "db-malf-cust-m9";
   beforeEach(() => {

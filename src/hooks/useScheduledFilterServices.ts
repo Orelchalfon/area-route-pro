@@ -68,6 +68,9 @@ export function useScheduledFilterServices() {
   // job key and customer stay known, so a customer with no filter month of its own
   // (request-derived, month 0) still gets the job back in the pool to reschedule.
   const [reported, setReported] = useState<{ jobKey: string; customerId: string }[]>([]);
+  // Rows closed with "סגור קריאה" (or archived): that month's job is done, so the board
+  // must not generate it again from the customer's filter month.
+  const [closedKeys, setClosedKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [loaded, setLoaded] = useState(false);
   // Only the newest refetch may publish: an older, slower response would put back a job
   // a newer one already dropped.
@@ -94,6 +97,7 @@ export function useScheduledFilterServices() {
         .filter((r) => r.status === 'returned')
         .map((r) => ({ jobKey: r.job_key, customerId: r.customer_id })),
     );
+    setClosedKeys(new Set(rows.filter((r) => r.status === 'archived').map((r) => r.job_key)));
     setLoaded(true);
   }, []);
 
@@ -112,5 +116,5 @@ export function useScheduledFilterServices() {
     };
   }, [refresh]);
 
-  return { jobs, reported, loaded, refresh };
+  return { jobs, reported, closedKeys, loaded, refresh };
 }
